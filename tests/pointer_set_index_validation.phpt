@@ -23,6 +23,12 @@ foreach (['/arr/0', '/arr/1', '/arr/2', '/arr/01', '/arr/00', '/arr/-',
         $get === null ? "null" : json_encode($get),
         $set === false ? "false" : $set);
 }
+
+// Arrays are never extended: not when empty, and not as a parent mid-path.
+foreach ([['[]', '/0'], ['[]', '/-'], [$doc, '/arr/3/x'], [$doc, '/arr/-/x']] as [$j, $ptr]) {
+    $set = fastjson_pointer_set($j, $ptr, 99);
+    printf("%-4s %-9s set=%s\n", $j === $doc ? 'doc' : $j, $ptr, $set === false ? "false" : $set);
+}
 ?>
 --EXPECT--
 /arr/0                           get=10    set={"arr":[99,20,30]}
@@ -34,3 +40,7 @@ foreach (['/arr/0', '/arr/1', '/arr/2', '/arr/01', '/arr/00', '/arr/-',
 /arr/99999999999999999999999999  get=null  set=false
 /arr/9999999999999999999         get=null  set=false
 /arr/3                           get=null  set=false
+[]   /0        set=false
+[]   /-        set=false
+doc  /arr/3/x  set=false
+doc  /arr/-/x  set=false

@@ -315,10 +315,12 @@ function fastjson_pointer_exists(string $json, string $pointer, int $flags = 0):
  * parent objects are created; the empty pointer "" replaces the whole
  * document. Returns false (or throws under JSON_THROW_ON_ERROR) when $json
  * fails to parse, when $value cannot be encoded, or when the pointer cannot
- * resolve to a settable location (e.g. an array index gap or a scalar
- * mid-path). If an object on the pointer path contains the target member more
- * than once, the location is ambiguous and the operation fails instead of
- * replacing every duplicate.
+ * resolve to a settable location (e.g. a scalar mid-path, or an array
+ * index at or past the end of the array). Arrays are never extended: an
+ * index equal to the array's length and the "-" token fail too, so only
+ * existing elements can be replaced. If an object on the pointer path
+ * contains the target member more than once, the location is ambiguous and
+ * the operation fails instead of replacing every duplicate.
  *
  * $depth is argument #4 and bounds nesting in the re-serialized result.
  * The replacement value consumes the budget remaining at its pointer path;
