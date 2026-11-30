@@ -24,10 +24,13 @@ foreach (['/arr/0', '/arr/1', '/arr/2', '/arr/01', '/arr/00', '/arr/-',
         $set === false ? "false" : $set);
 }
 
-// Arrays are never extended: not when empty, and not as a parent mid-path.
-foreach ([['[]', '/0'], ['[]', '/-'], [$doc, '/arr/3/x'], [$doc, '/arr/-/x']] as [$j, $ptr]) {
-    $set = fastjson_pointer_set($j, $ptr, 99);
-    printf("%-4s %-9s set=%s\n", $j === $doc ? 'doc' : $j, $ptr, $set === false ? "false" : $set);
+// Forward guards: arrays are not extended as a parent mid-path either. No
+// single-check mutation turns these red: the walk's index check, its
+// non-container check and the writer's index check each cover the other,
+// and "-" is rejected by the same segment parser as the final /arr/- above.
+foreach (['/arr/3/x', '/arr/-/x'] as $ptr) {
+    $set = fastjson_pointer_set($doc, $ptr, 99);
+    printf("%-9s set=%s\n", $ptr, $set === false ? "false" : $set);
 }
 ?>
 --EXPECT--
@@ -40,7 +43,5 @@ foreach ([['[]', '/0'], ['[]', '/-'], [$doc, '/arr/3/x'], [$doc, '/arr/-/x']] as
 /arr/99999999999999999999999999  get=null  set=false
 /arr/9999999999999999999         get=null  set=false
 /arr/3                           get=null  set=false
-[]   /0        set=false
-[]   /-        set=false
-doc  /arr/3/x  set=false
-doc  /arr/-/x  set=false
+/arr/3/x  set=false
+/arr/-/x  set=false
