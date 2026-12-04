@@ -607,37 +607,31 @@ flf_clean:
 
 static zend_string *fastjson_read_stream(php_stream *stream, bool *read_failed)
 {
-    zend_string *contents;
+    /* Check each read's result: the plain wrapper sets EOF on a hard read
+     * error (e.g. EISDIR on a directory), so EOF alone does not mean the
+     * whole stream was read. */
     if (php_stream_is(stream, PHP_STREAM_IS_STDIO)) {
         php_stream_set_option(stream, PHP_STREAM_OPTION_READ_BUFFER,
                               PHP_STREAM_BUFFER_NONE, NULL);
-        contents = php_stream_copy_to_mem(stream, PHP_STREAM_COPY_ALL, 0);
-        *read_failed = !php_stream_eof(stream);
-        if (contents == NULL) {
-            contents = ZSTR_EMPTY_ALLOC();
-        }
-    } else {
-        smart_str read_buf = {0};
-        char chunk[8192];
-        while (true) {
-            ssize_t got = php_stream_read(stream, chunk, sizeof(chunk));
-            if (got > 0) {
-                smart_str_appendl(&read_buf, chunk, (size_t)got);
-                continue;
-            }
-            if (got < 0 || !php_stream_eof(stream)) {
-                *read_failed = true;
-            }
-            break;
-        }
-        if (read_buf.s == NULL) {
-            contents = ZSTR_EMPTY_ALLOC();
-        } else {
-            smart_str_0(&read_buf);
-            contents = read_buf.s;
-        }
     }
-    return contents;
+    smart_str read_buf = {0};
+    char chunk[8192];
+    while (true) {
+        ssize_t got = php_stream_read(stream, chunk, sizeof(chunk));
+        if (got > 0) {
+            smart_str_appendl(&read_buf, chunk, (size_t)got);
+            continue;
+        }
+        if (got < 0 || !php_stream_eof(stream)) {
+            *read_failed = true;
+        }
+        break;
+    }
+    if (read_buf.s == NULL) {
+        return ZSTR_EMPTY_ALLOC();
+    }
+    smart_str_0(&read_buf);
+    return read_buf.s;
 }
 
 /* Reads and closes stream. Resource references and NO_FCLOSE do not block
