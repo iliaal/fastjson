@@ -419,8 +419,11 @@ function fastjson_last_error_msg(): string {}
 /**
  * Returns the byte offset into the input for the currently recorded
  * fastjson parse error, or -1 when no error is recorded or the error has
- * no source position (encode, file I/O, or depth errors). Preserving a
- * prior error state also preserves its source position.
+ * no source position. Only JSON parse errors carry one; other errors, for
+ * example encode, file I/O, depth, invalid property name, and JSON Pointer
+ * resolution errors (a duplicate selected member, or no settable location
+ * in fastjson_pointer_set()), report -1. Preserving a prior error state
+ * also preserves its source position.
  *
  * The offset indexes the raw input bytes; pair it with
  * fastjson_last_error_info() for the 1-based line and column.
@@ -442,8 +445,9 @@ function fastjson_last_error_pos(): int {}
  *   ]
  *
  * Line and column are populated for parse errors that carry a source
- * position; encode, file I/O, and depth errors report pos -1 / line 0 /
- * col 0.
+ * position; other errors, for example encode, file I/O, depth, invalid
+ * property name, and JSON Pointer resolution errors, report pos -1 /
+ * line 0 / col 0.
  * @frameless-function {"arity": 0}
  */
 function fastjson_last_error_info(): array {}

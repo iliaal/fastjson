@@ -178,7 +178,8 @@ static zend_always_inline void fastjson_clear_error(void)
 
 /* Record a FASTJSON_ERROR_* code directly (no read-code translation). msg is
  * NULL or a string literal and is never freed. Clears the source-location
- * fields because encode, I/O, and depth errors have no source byte offset. */
+ * fields because the errors recorded here have no source byte offset: encode,
+ * I/O, depth, invalid property name, and JSON Pointer resolution errors. */
 static zend_always_inline void fastjson_set_error_code(zend_long code,
                                                        const char *msg)
 {
