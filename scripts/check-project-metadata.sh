@@ -109,6 +109,11 @@ mapfile -t windows_sources < <(
     sed -n '/var wrapper_sources/,/;/p' config.w32 |
         grep -oE 'fastjson[_a-z]*\.c' | sort
 )
+if (( ${#unix_sources[@]} == 0 || ${#windows_sources[@]} == 0 )); then
+    printf 'Missing wrapper sources: config.m4=%d, config.w32=%d\n' \
+        "${#unix_sources[@]}" "${#windows_sources[@]}" >&2
+    exit 1
+fi
 if ! diff -u \
     <(printf '%s\n' "${unix_sources[@]}") \
     <(printf '%s\n' "${windows_sources[@]}"); then
