@@ -1,5 +1,5 @@
 /* This is a generated file, edit fastjson.stub.php instead.
- * Stub hash: 4749e0a857784019412b6e008e327806430749b2 */
+ * Stub hash: e23d8c5920579cf3674f4f12f714b46a64529902 */
 
 #include "zend_constants.h"
 
