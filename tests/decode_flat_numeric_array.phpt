@@ -30,6 +30,7 @@ foreach ([JSON_INVALID_UTF8_IGNORE, JSON_INVALID_UTF8_SUBSTITUTE] as $flags) {
         throw new RuntimeException('Mismatched invalid UTF-8 handling');
     }
 }
+// Native PHP can append a source location; only fastjson's message is fixed.
 $flat = '[' . str_repeat('0,', 16) . '[]]';
 foreach ([0, JSON_INVALID_UTF8_IGNORE] as $flags) {
     foreach (['json_decode', 'fastjson_decode'] as $decode) {
@@ -37,7 +38,8 @@ foreach ([0, JSON_INVALID_UTF8_IGNORE] as $flags) {
             $decode($flat, true, 2, $flags | JSON_THROW_ON_ERROR);
             throw new RuntimeException('Accepted an empty container past the depth limit');
         } catch (JsonException $e) {
-            if ($e->getCode() !== JSON_ERROR_DEPTH || $e->getMessage() !== 'Maximum stack depth exceeded') {
+            if ($e->getCode() !== JSON_ERROR_DEPTH
+                || ($decode === 'fastjson_decode' && $e->getMessage() !== 'Maximum stack depth exceeded')) {
                 throw $e;
             }
         }
