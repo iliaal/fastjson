@@ -134,6 +134,51 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
         }
         array_init_size(out, (uint32_t)n);
         zend_hash_real_init_packed(Z_ARRVAL_P(out));
+        /* Long, numeric-led flat arrays have one yyjson_val per element,
+         * including any empty containers, so avoid loading sibling offsets.
+         * Sample four types so mixed arrays with a single leading ID keep
+         * the generic loop instead of paying for numeric dispatch. */
+        yyjson_val *first = yyjson_arr_get_first(val);
+        if (n >= 16 && yyjson_is_num(first) && unsafe_yyjson_arr_is_flat(val)
+                && yyjson_is_num(first + 1) && yyjson_is_num(first + 2)
+                && yyjson_is_num(first + 3)) {
+            yyjson_val *item = first;
+            bool fill_ok = true;
+            ZEND_HASH_FILL_PACKED(Z_ARRVAL_P(out)) {
+                for (size_t i = 0; i < n; i++, item++) {
+                    if (UNEXPECTED(fastjson_oom_pending())) {
+                        fill_ok = false;
+                        break;
+                    }
+                    /* In packed numeric data, store each value directly
+                     * instead of building then copying a temporary zval. */
+                    uint8_t tag = unsafe_yyjson_get_tag(item);
+                    if (tag == (YYJSON_TYPE_NUM | YYJSON_SUBTYPE_REAL)) {
+                        ZEND_HASH_FILL_SET_DOUBLE(unsafe_yyjson_get_real(item));
+                        ZEND_HASH_FILL_NEXT();
+                        continue;
+                    }
+                    if (tag == (YYJSON_TYPE_NUM | YYJSON_SUBTYPE_UINT)) {
+                        uint64_t u = unsafe_yyjson_get_uint(item);
+                        if (EXPECTED(u <= (uint64_t)ZEND_LONG_MAX)) {
+                            ZEND_HASH_FILL_SET_LONG((zend_long)u);
+                            ZEND_HASH_FILL_NEXT();
+                            continue;
+                        }
+                    }
+                    zval child;
+                    if (UNEXPECTED(!FJ_WALK_LEAF_NAME(wctx, item,
+                                                     remaining_depth - 1,
+                                                     &child))) {
+                        zval_ptr_dtor(&child);
+                        fill_ok = false;
+                        break;
+                    }
+                    ZEND_HASH_FILL_ADD(&child);
+                }
+            } ZEND_HASH_FILL_END();
+            return fill_ok;
+        }
         yyjson_val *item;
         yyjson_arr_iter iter;
         yyjson_arr_iter_init(val, &iter);
