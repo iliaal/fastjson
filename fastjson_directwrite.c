@@ -586,6 +586,15 @@ static zend_never_inline bool dw_emit_array(fastjson_dw_ctx *ctx, HashTable *ht,
             zval *item = p;
             ZVAL_DEREF(item);
             if (!first) smart_str_appendc(&ctx->buf, ',');
+#if FASTJSON_HAVE_NATIVE_STACK_LIMIT
+            /* Integer values cannot call user code or consume container
+             * depth. Preserve the normal pending-OOM handling. */
+            if (Z_TYPE_P(item) == IS_LONG && EXPECTED(!fastjson_oom_pending())) {
+                dw_emit_long(ctx, Z_LVAL_P(item));
+                first = false;
+                continue;
+            }
+#endif
             if (UNEXPECTED(!dw_encode_zval(ctx, item, child_depth))) {
                 return dw_array_fail(ctx, ht, (uint32_t)((p + 1) - ht->arPacked),
                                      child_depth, true, need_recursion_guard);
