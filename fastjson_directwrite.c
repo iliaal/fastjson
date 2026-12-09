@@ -161,10 +161,13 @@ static inline void dw_emit_newline_indent(fastjson_dw_ctx *ctx, int level)
     fastjson_append_newline_indent(&ctx->buf, level);
 }
 
+/* s/len is the source of the string just written at start_pos, before any
+ * UTF-8 sanitization. */
 static bool dw_apply_hex_escapes(fastjson_dw_ctx *ctx,
-                                 size_t start_pos)
+                                 size_t start_pos, const char *s, size_t len)
 {
-    if (EXPECTED((ctx->flags & FASTJSON_ENCODE_HEX_MASK) == 0)) {
+    if (EXPECTED((ctx->flags & FASTJSON_ENCODE_HEX_MASK) == 0)
+            || !fastjson_hex_escape_needed(s, len, ctx->flags)) {
         return true;
     }
     if (UNEXPECTED(!fastjson_apply_hex_escapes(
@@ -183,7 +186,7 @@ static bool dw_emit_string_ex(fastjson_dw_ctx *ctx, const char *s, size_t len,
         fj_string_size_status status = fastjson_write_large_json_string(
             &ctx->buf, s, len, ctx->yflags);
         if (status == FJ_STRING_SIZE_OK) {
-            return dw_apply_hex_escapes(ctx, start_pos);
+            return dw_apply_hex_escapes(ctx, start_pos, s, len);
         }
         if (status == FJ_STRING_SIZE_TOO_LARGE) {
             return dw_fail_too_large(ctx);
@@ -203,7 +206,7 @@ static bool dw_emit_string_ex(fastjson_dw_ctx *ctx, const char *s, size_t len,
     if (EXPECTED(pos == len)) {
         cur[len + 1] = '"';
         ZSTR_LEN(ctx->buf.s) = start_pos + len + 2;
-        return dw_apply_hex_escapes(ctx, start_pos);
+        return dw_apply_hex_escapes(ctx, start_pos, s, len);
     }
 
     size_t tail_len = len - pos;
@@ -224,7 +227,7 @@ static bool dw_emit_string_ex(fastjson_dw_ctx *ctx, const char *s, size_t len,
     *at = saved;
     if (EXPECTED(end != NULL)) {
         ZSTR_LEN(ctx->buf.s) = (size_t)(end - ZSTR_VAL(ctx->buf.s));
-        return dw_apply_hex_escapes(ctx, start_pos);
+        return dw_apply_hex_escapes(ctx, start_pos, s, len);
     }
     ZSTR_LEN(ctx->buf.s) = start_pos;
 
@@ -257,7 +260,7 @@ invalid_utf8:
                     ZSTR_LEN(ctx->buf.s) = (size_t)(end
                         - ZSTR_VAL(ctx->buf.s));
                 }
-                return dw_apply_hex_escapes(ctx, start_pos);
+                return dw_apply_hex_escapes(ctx, start_pos, s, len);
             }
             if (sane_status == FJ_STRING_SIZE_TOO_LARGE) {
                 return dw_fail_too_large(ctx);
