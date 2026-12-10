@@ -60,9 +60,13 @@ static bool fj_splice_stack_ok(fj_splice_ctx *ctx)
     return true;
 }
 
-static bool fj_splice_apply_hex_escapes(fj_splice_ctx *ctx, size_t start_pos)
+/* s/len is the source of the string just written at start_pos, before any
+ * UTF-8 sanitization. */
+static bool fj_splice_apply_hex_escapes(fj_splice_ctx *ctx, size_t start_pos,
+                                        const char *s, size_t len)
 {
-    if (EXPECTED((ctx->flags & FASTJSON_ENCODE_HEX_MASK) == 0)) {
+    if (EXPECTED((ctx->flags & FASTJSON_ENCODE_HEX_MASK) == 0)
+            || !fastjson_hex_escape_needed(s, len, ctx->flags)) {
         return true;
     }
     if (UNEXPECTED(!fastjson_apply_hex_escapes(
@@ -117,7 +121,7 @@ static bool fj_splice_write_string_ex(fj_splice_ctx *ctx, const char *s,
             ctx->status = FJ_SPLICE_INVALID_UTF8;
             return false;
         }
-        return fj_splice_apply_hex_escapes(ctx, start_pos);
+        return fj_splice_apply_hex_escapes(ctx, start_pos, s, len);
     }
 
     if (UNEXPECTED(len > ZSTR_MAX_LEN - 2)) {
@@ -134,7 +138,7 @@ static bool fj_splice_write_string_ex(fj_splice_ctx *ctx, const char *s,
     if (EXPECTED(pos == len)) {
         cur[len + 1] = '"';
         ZSTR_LEN(ctx->buf.s) = start_pos + len + 2;
-        return fj_splice_apply_hex_escapes(ctx, start_pos);
+        return fj_splice_apply_hex_escapes(ctx, start_pos, s, len);
     }
 
     size_t tail_len = len - pos;
@@ -159,7 +163,7 @@ static bool fj_splice_write_string_ex(fj_splice_ctx *ctx, const char *s,
         return false;
     }
     ZSTR_LEN(ctx->buf.s) = (size_t)(end - ZSTR_VAL(ctx->buf.s));
-    return fj_splice_apply_hex_escapes(ctx, start_pos);
+    return fj_splice_apply_hex_escapes(ctx, start_pos, s, len);
 }
 
 static inline bool fj_splice_write_string(fj_splice_ctx *ctx, const char *s,
@@ -1188,4 +1192,61 @@ zend_string *fastjson_imut_pointer_set_write(yyjson_val *root,
 
     smart_str_0(&ctx.buf);
     return ctx.buf.s;
+}
+
+bool fastjson_hex_escape_needed(const char *s, size_t len, zend_long flags)
+{
+    bool tag = (flags & FASTJSON_ENCODE_HEX_TAG) != 0;
+    bool amp = (flags & FASTJSON_ENCODE_HEX_AMP) != 0;
+    bool apos = (flags & FASTJSON_ENCODE_HEX_APOS) != 0;
+    bool quot = (flags & FASTJSON_ENCODE_HEX_QUOT) != 0;
+    size_t i = 0;
+#if defined(__SSE2__)
+    if (len >= 16) {
+        const __m128i v_lt = _mm_set1_epi8('<');
+        const __m128i v_gt = _mm_set1_epi8('>');
+        const __m128i v_amp = _mm_set1_epi8('&');
+        const __m128i v_apos = _mm_set1_epi8('\'');
+        const __m128i v_quot = _mm_set1_epi8('"');
+        for (; i + 16 <= len; i += 16) {
+            __m128i v = _mm_loadu_si128((const __m128i *)(s + i));
+            __m128i hit = _mm_cmpeq_epi8(v, v_lt);
+            hit = _mm_or_si128(hit, _mm_cmpeq_epi8(v, v_gt));
+            hit = _mm_or_si128(hit, _mm_cmpeq_epi8(v, v_amp));
+            hit = _mm_or_si128(hit, _mm_cmpeq_epi8(v, v_apos));
+            hit = _mm_or_si128(hit, _mm_cmpeq_epi8(v, v_quot));
+            if (UNEXPECTED(_mm_movemask_epi8(hit) != 0)) {
+                break;
+            }
+        }
+    }
+#elif defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+    if (len >= 16) {
+        const uint8x16_t v_lt = vdupq_n_u8('<');
+        const uint8x16_t v_gt = vdupq_n_u8('>');
+        const uint8x16_t v_amp = vdupq_n_u8('&');
+        const uint8x16_t v_apos = vdupq_n_u8('\'');
+        const uint8x16_t v_quot = vdupq_n_u8('"');
+        for (; i + 16 <= len; i += 16) {
+            uint8x16_t v = vld1q_u8((const uint8_t *)(s + i));
+            uint8x16_t hit = vceqq_u8(v, v_lt);
+            hit = vorrq_u8(hit, vceqq_u8(v, v_gt));
+            hit = vorrq_u8(hit, vceqq_u8(v, v_amp));
+            hit = vorrq_u8(hit, vceqq_u8(v, v_apos));
+            hit = vorrq_u8(hit, vceqq_u8(v, v_quot));
+            if (UNEXPECTED(vmaxvq_u8(hit) != 0)) {
+                break;
+            }
+        }
+    }
+#endif
+    /* Exact check from the first candidate block (or the short tail). */
+    for (; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if ((tag && (c == '<' || c == '>')) || (amp && c == '&')
+                || (apos && c == '\'') || (quot && c == '"')) {
+            return true;
+        }
+    }
+    return false;
 }

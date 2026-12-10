@@ -253,6 +253,11 @@ static zend_always_inline size_t fastjson_copy_clean_ascii(
     return len;
 }
 
+/* Reports whether the JSON_HEX_* bits in flags would rewrite the encoded form
+ * of s: '<' or '>' for TAG, '&' for AMP, '\'' for APOS, '"' for QUOT. The
+ * writer emits these bytes, and the \" pair, only for these source bytes. */
+bool fastjson_hex_escape_needed(const char *s, size_t len, zend_long flags);
+
 /* Out-of-line decimal writer for uint64_t >= 10000 (defined in fastjson.c). */
 char *fastjson_write_u64_large(char *dst, uint64_t u);
 
