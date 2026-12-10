@@ -1062,10 +1062,13 @@ flf_clean:
 }
 #endif
 
-typedef struct {
+typedef struct fj_merge_member {
     yyjson_val *key;
     yyjson_val *value;
-    bool emitted;
+    union {
+        struct fj_merge_member *match;
+        bool emitted;
+    } state;
 } fj_merge_member;
 
 typedef struct {
@@ -1169,7 +1172,7 @@ static void fj_merge_index_init(fj_merge_index *index, yyjson_val *object)
         if (member == NULL) {
             member = &index->members[index->count++];
             member->key = key;
-            member->emitted = false;
+            member->state.emitted = false;
             zend_hash_str_add_ptr(&index->by_key, str, len, member);
         }
         member->value = yyjson_obj_iter_get_val(key);
@@ -1216,9 +1219,21 @@ static bool fastjson_merge_patch_indexed_to_zval(const fj_walk_ctx *wctx,
         return false;
     }
 
-    size_t hint = orig_index.count + patch_index.count;
+    size_t combined = orig_index.count + patch_index.count;
+    /* Each non-null patch value contributes a member, but a matched original
+     * contributes nothing on its own. Index matching once for sizing and emit. */
+    size_t hint = orig_index.count;
+    for (size_t i = 0; i < patch_index.count; i++) {
+        hint += !yyjson_is_null(patch_index.members[i].value);
+    }
+    for (size_t i = 0; i < orig_index.count; i++) {
+        fj_merge_member *member = &orig_index.members[i];
+        member->state.match = zend_hash_str_find_ptr(&patch_index.by_key,
+            yyjson_get_str(member->key), yyjson_get_len(member->key));
+        hint -= member->state.match != NULL;
+    }
     HashTable *ht = fj_merge_alloc_container(wctx->assoc, hint, out);
-    fj_key_cache *obj_share = (hint <= 64 && wctx->share != NULL
+    fj_key_cache *obj_share = (combined <= 64 && wctx->share != NULL
                                && !wctx->share->off)
         ? wctx->share : NULL;
     zend_long child_depth = remaining_depth - 1;
@@ -1230,12 +1245,9 @@ static bool fastjson_merge_patch_indexed_to_zval(const fj_walk_ctx *wctx,
             break;
         }
         fj_merge_member *member = &orig_index.members[i];
-        const char *key_str = yyjson_get_str(member->key);
-        size_t key_len = yyjson_get_len(member->key);
-        fj_merge_member *patch_member = zend_hash_str_find_ptr(
-            &patch_index.by_key, key_str, key_len);
+        fj_merge_member *patch_member = member->state.match;
         if (patch_member != NULL) {
-            patch_member->emitted = true;
+            patch_member->state.emitted = true;
             if (yyjson_is_null(patch_member->value)) {
                 continue;
             }
@@ -1269,7 +1281,7 @@ static bool fastjson_merge_patch_indexed_to_zval(const fj_walk_ctx *wctx,
             break;
         }
         fj_merge_member *member = &patch_index.members[i];
-        if (member->emitted || yyjson_is_null(member->value)) {
+        if (member->state.emitted || yyjson_is_null(member->value)) {
             continue;
         }
         zval child;
