@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Performance
 
+- Compact packed lists write null and boolean values directly on PHP 8.3+ builds with Zend native stack-limit checks. Encoding 8,192 availability flags with occasional nulls took 16.33 µs instead of 61.67 µs on Linux x86-64 (PHP 8.4.28). Output is unchanged.
 - Compact JSON encoding writes integers in packed PHP lists directly on PHP 8.3+ builds with Zend's native stack-limit checks. Both `fastjson_encode()` and `fastjson_file_encode()` use the path. Encoding a page of 8,192 integer IDs took 43.17 µs instead of 64.74 µs; output and error handling are unchanged.
 - Encode, decode, validate, JSON Pointer, and merge-patch calls do less work per value: clean ASCII is copied 16 bytes at a time with SSE2 or NEON, integers are written without division, short inputs and every `fastjson_validate()` call parse in a stack buffer instead of the Zend heap, and decoded object keys are shared through a per-thread table. Output is unchanged, except that `fastjson_pointer_set()` with the root pointer `""` now reports the first error `fastjson_decode()` would report for invalid input.
 - Decoding long flat arrays that start with numbers avoids per-element sibling offset lookups and stores common numbers directly in the PHP array. Decoded values are unchanged.

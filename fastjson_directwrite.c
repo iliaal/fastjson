@@ -590,10 +590,27 @@ static zend_never_inline bool dw_emit_array(fastjson_dw_ctx *ctx, HashTable *ht,
             ZVAL_DEREF(item);
             if (!first) smart_str_appendc(&ctx->buf, ',');
 #if FASTJSON_HAVE_NATIVE_STACK_LIMIT
-            /* Integer values cannot call user code or consume container
+            /* These scalars cannot call user code or consume container
              * depth. Preserve the normal pending-OOM handling. */
-            if (Z_TYPE_P(item) == IS_LONG && EXPECTED(!fastjson_oom_pending())) {
+            switch (Z_TYPE_P(item)) {
+            case IS_LONG:
+                if (UNEXPECTED(fastjson_oom_pending())) break;
                 dw_emit_long(ctx, Z_LVAL_P(item));
+                first = false;
+                continue;
+            case IS_NULL:
+                if (UNEXPECTED(fastjson_oom_pending())) break;
+                smart_str_appendl(&ctx->buf, "null", 4);
+                first = false;
+                continue;
+            case IS_TRUE:
+                if (UNEXPECTED(fastjson_oom_pending())) break;
+                smart_str_appendl(&ctx->buf, "true", 4);
+                first = false;
+                continue;
+            case IS_FALSE:
+                if (UNEXPECTED(fastjson_oom_pending())) break;
+                smart_str_appendl(&ctx->buf, "false", 5);
                 first = false;
                 continue;
             }
