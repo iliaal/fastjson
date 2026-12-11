@@ -1,5 +1,5 @@
 --TEST--
-fastjson preserves value types and depth in long flat arrays that start with a number
+fastjson preserves value types and depth in long flat arrays that start with numbers or booleans
 --EXTENSIONS--
 fastjson
 --FILE--
@@ -23,6 +23,35 @@ foreach ([15, 16, count($members)] as $length) {
         }
     }
 }
+$file = tempnam(sys_get_temp_dir(), 'fastjson-flags-');
+try {
+    $prefix = str_repeat('true,false,true,false,', 3);
+    foreach ([
+        '[' . $prefix . 'null,true,false]',
+        '[' . $prefix . 'null,true,false,null]',
+        '[' . $prefix . 'null,[],{},false,17,"tail"]',
+        '[' . $prefix . 'null,[],{},false,17,"tail",[42]]',
+    ] as $json) {
+        file_put_contents($file, $json);
+        foreach ([0, JSON_INVALID_UTF8_SUBSTITUTE] as $flags) {
+            $flags |= JSON_THROW_ON_ERROR;
+            $want = json_decode($json, true, 512, $flags);
+            foreach ([
+                fastjson_decode($json, true, 512, $flags),
+                fastjson_file_decode($file, true, 512, $flags),
+                fastjson_pointer_get('{"v":' . $json . '}', '/v', true, 512, $flags),
+                fastjson_merge_patch('{"v":[]}', '{"v":' . $json . '}', true, 512, $flags)['v'],
+            ] as $got) {
+                if ($got !== $want) {
+                    throw new RuntimeException("Mismatched boolean-led array: $json");
+                }
+            }
+        }
+    }
+} finally {
+    unlink($file);
+}
+
 $utf8 = '[' . str_repeat('0,', 16) . '"bad' . chr(255) . 'label"]';
 foreach ([JSON_INVALID_UTF8_IGNORE, JSON_INVALID_UTF8_SUBSTITUTE] as $flags) {
     $want = json_decode($utf8, true, 512, $flags | JSON_THROW_ON_ERROR);
