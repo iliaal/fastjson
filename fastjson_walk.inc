@@ -167,7 +167,7 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
                         }
                     }
                     if ((tag & YYJSON_TYPE_MASK) == YYJSON_TYPE_BOOL) {
-                        zval literal;
+                        zval literal = {0};
                         ZVAL_BOOL(&literal, unsafe_yyjson_get_bool(item));
                         ZEND_HASH_FILL_ADD(&literal);
                         continue;
