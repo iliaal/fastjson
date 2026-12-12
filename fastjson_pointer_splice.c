@@ -172,32 +172,20 @@ static inline bool fj_splice_write_string(fj_splice_ctx *ctx, const char *s,
     return fj_splice_write_string_ex(ctx, s, len, false);
 }
 
-static bool fj_splice_write_number(fj_splice_ctx *ctx, const yyjson_val *val)
+/* fastjson_pointer_set() reads the document it walks (any non-empty pointer)
+ * with YYJSON_READ_NUMBER_AS_RAW, so its numbers, Inf and NaN literals
+ * included, reach fj_splice_write_raw(). The only NUM value written here is an
+ * integer replacement from fastjson_pointer_build_replacement(); other numeric
+ * replacements arrive pre-encoded. */
+static bool fj_splice_write_int(fj_splice_ctx *ctx, const yyjson_val *val)
 {
     yyjson_val *v = FJ_IMUT_VAL(val);
-    if (yyjson_is_sint(v)) {
-        if (!fj_splice_reserve(ctx, FASTJSON_NUM_INT_WORST)) {
-            return false;
-        }
-        char *cur = ZSTR_VAL(ctx->buf.s) + ZSTR_LEN(ctx->buf.s);
-        char *end = fastjson_write_i64(cur, yyjson_get_sint(v));
-        ZSTR_LEN(ctx->buf.s) = (size_t)(end - ZSTR_VAL(ctx->buf.s));
-        return true;
-    }
-    /* Overflow-retry parsing can yield INF; yyjson would emit invalid JSON
-     * literals for non-finite reals, so reject them as the encoder does. */
-    if (yyjson_is_real(v) && !isfinite(yyjson_get_real(v))) {
-        ctx->status = FJ_SPLICE_INF_OR_NAN;
-        return false;
-    }
-    if (!fj_splice_reserve(ctx, FASTJSON_NUM_REAL_WORST)) {
+    ZEND_ASSERT(yyjson_is_sint(v));
+    if (!fj_splice_reserve(ctx, FASTJSON_NUM_INT_WORST)) {
         return false;
     }
     char *cur = ZSTR_VAL(ctx->buf.s) + ZSTR_LEN(ctx->buf.s);
-    char *end = yyjson_write_number(v, cur);
-    if (UNEXPECTED(end == NULL)) {
-        return false;
-    }
+    char *end = fastjson_write_i64(cur, yyjson_get_sint(v));
     ZSTR_LEN(ctx->buf.s) = (size_t)(end - ZSTR_VAL(ctx->buf.s));
     return true;
 }
@@ -346,7 +334,7 @@ static bool fj_splice_write_full(fj_splice_ctx *ctx, const yyjson_val *val,
         }
         return true;
     case YYJSON_TYPE_NUM:
-        return fj_splice_write_number(ctx, val);
+        return fj_splice_write_int(ctx, val);
     case YYJSON_TYPE_STR:
         return fj_splice_write_string_ex(
             ctx, yyjson_get_str(FJ_IMUT_VAL(val)),
