@@ -40,34 +40,27 @@ try {
     unlink($file);
 }
 
-// PHP 8.1 has no peak reset. Also leave the functional checks enabled for
-// allocators that do not report Zend heap usage.
-if (function_exists('memory_reset_peak_usage') && memory_get_usage() > 0) {
-    // Two documents of equal byte size with the same array shape isolate the
-    // cost of allocating each string versus sharing each group.
-    $grouped = [];
-    $unique = [];
-    for ($i = 0; $i < 4096; $i++) {
-        $grouped[] = sprintf('warehouse-%04d / stock available', intdiv($i, 16));
-        $unique[] = sprintf('warehouse-%04d / stock available', $i);
+// Assert sharing directly, including under ASan with Zend allocation off.
+$refcount = static function (string $value): int {
+    ob_start();
+    debug_zval_dump($value);
+    $dump = ob_get_clean();
+    if (!preg_match('/ refcount\((\d+)\)\s*$/D', $dump, $matches)) {
+        throw new RuntimeException('Decoded string has no reference count');
     }
-    $repeated = json_encode($grouped, JSON_THROW_ON_ERROR);
-    $control = json_encode($unique, JSON_THROW_ON_ERROR);
-    if (strlen($repeated) !== strlen($control)) {
-        throw new RuntimeException('Mismatched control size');
-    }
-    $peak = static function (string $json, array $expected): int {
-        $start = memory_get_usage();
-        memory_reset_peak_usage();
-        $result = fastjson_decode($json, true, 512, JSON_THROW_ON_ERROR);
-        $bytes = memory_get_peak_usage() - $start;
-        if ($result !== $expected || count($result) !== 4096) {
-            throw new RuntimeException('Changed a measured column value');
-        }
-        return $bytes;
-    };
-    if ($peak($repeated, $grouped) * 100 >= $peak($control, $unique) * 85) {
-        throw new RuntimeException('Grouped strings did not reduce peak memory');
+    return (int) $matches[1];
+};
+$short = array_slice($values, 0, 15);
+$control = fastjson_decode(json_encode($short, JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
+$shared = fastjson_decode(json_encode($values, JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
+if ($control !== $short || $shared !== $values || count($control) !== 15 || count($shared) !== 16) {
+    throw new RuntimeException('Unexpected grouped string fixture');
+}
+// Only the 16-element array can share. Check both groups rather than
+// depending on the temporary references added by debug_zval_dump itself.
+foreach ([0, 4] as $i) {
+    if ($refcount($shared[$i]) <= $refcount($control[$i])) {
+        throw new RuntimeException('Equal decoded strings were not shared');
     }
 }
 echo "OK\n";
