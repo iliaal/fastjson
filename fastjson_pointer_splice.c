@@ -173,8 +173,10 @@ static inline bool fj_splice_write_string(fj_splice_ctx *ctx, const char *s,
 }
 
 /* fastjson_pointer_set() reads the document it walks (any non-empty pointer)
- * with YYJSON_READ_NUMBER_AS_RAW, so its numbers, Inf and NaN literals
- * included, reach fj_splice_write_raw(). The only NUM value written here is an
+ * with YYJSON_READ_NUMBER_AS_RAW, so its numbers reach fj_splice_write_raw()
+ * as written, including ones that overflow a double such as 1e309, which that
+ * writer rejects. NaN and Infinity literals fail the read instead, with or
+ * without FASTJSON_DECODE_RELAXED. The only NUM value written here is an
  * integer replacement from fastjson_pointer_build_replacement(); other numeric
  * replacements arrive pre-encoded. */
 static bool fj_splice_write_int(fj_splice_ctx *ctx, const yyjson_val *val)
