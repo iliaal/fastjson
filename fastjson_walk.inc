@@ -134,10 +134,49 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
         }
         array_init_size(out, (uint32_t)n);
         zend_hash_real_init_packed(Z_ARRVAL_P(out));
+        yyjson_val *first = yyjson_arr_get_first(val);
+#if !FJ_WALK_SANITIZE
+        /* Grouped text columns can reuse a result-owned string. Only opt in
+         * when the first two flat elements already show the repetition. */
+        if (n >= 16 && yyjson_is_str(first) && yyjson_is_str(first + 1)
+                && unsafe_yyjson_arr_is_flat(val)) {
+            size_t width = yyjson_get_len(first);
+            if (width >= 16 && width <= 128 && yyjson_get_len(first + 1) == width
+                    && memcmp(yyjson_get_str(first), yyjson_get_str(first + 1), width) == 0) {
+                zend_string *last = NULL; /* borrowed from the packed output */
+                bool fill_ok = true;
+                ZEND_HASH_FILL_PACKED(Z_ARRVAL_P(out)) {
+                    for (size_t i = 0; i < n; i++) {
+                        if (UNEXPECTED(fastjson_oom_pending())) {
+                            fill_ok = false;
+                            break;
+                        }
+                        yyjson_val *item = first + i;
+                        zval child;
+                        if (yyjson_is_str(item) && yyjson_get_len(item) == width) {
+                            const char *bytes = yyjson_get_str(item);
+                            if (last == NULL || memcmp(ZSTR_VAL(last), bytes, width) != 0) {
+                                last = zend_string_init(bytes, width, 0);
+                                ZVAL_STR(&child, last);
+                            } else {
+                                ZVAL_STR_COPY(&child, last);
+                            }
+                        } else if (UNEXPECTED(!FJ_WALK_LEAF_NAME(wctx, item,
+                                                           remaining_depth - 1, &child))) {
+                            zval_ptr_dtor(&child);
+                            fill_ok = false;
+                            break;
+                        }
+                        ZEND_HASH_FILL_ADD(&child);
+                    }
+                } ZEND_HASH_FILL_END();
+                return fill_ok;
+            }
+        }
+#endif
         /* A flat array has one yyjson_val per element, including empty
          * containers. Sample four values to choose the direct fill loop
          * without sending mixed arrays with one leading ID/flag down it. */
-        yyjson_val *first = yyjson_arr_get_first(val);
         if (n >= 16 && unsafe_yyjson_arr_is_flat(val)
                 && ((yyjson_is_num(first) && yyjson_is_num(first + 1)
                      && yyjson_is_num(first + 2) && yyjson_is_num(first + 3))
