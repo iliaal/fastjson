@@ -13,6 +13,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Encode, decode, validate, JSON Pointer, and merge-patch calls do less work per value: clean ASCII is copied 16 bytes at a time with SSE2 or NEON, integers are written without division, short inputs and every `fastjson_validate()` call parse in a stack buffer instead of the Zend heap, and decoded object keys are shared through a per-thread table. Output is unchanged, except that `fastjson_pointer_set()` with the root pointer `""` now reports the first error `fastjson_decode()` would report for invalid input.
 - Decoding long flat arrays that start with numbers avoids per-element sibling offset lookups and stores common numbers directly in the PHP array. Decoded values are unchanged.
 - The decode walker writes boolean and null values directly in flat arrays with at least 16 elements when the first four are booleans or the first four are numbers. Decoding 65,536 availability flags with occasional nulls took 0.381 ms instead of 0.468 ms on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Decoded values are unchanged.
+- With `JSON_PRESERVE_ZERO_FRACTION` and default `serialize_precision=-1`,
+  `fastjson_encode()` and `fastjson_file_encode()` write exactly integral
+  doubles below 2^53 in magnitude directly as decimal digits and `.0`
+  (at most `PHP_INT_MAX` in magnitude on 32-bit builds; negative zero keeps
+  its own path). Encoding 8,192 whole-number sensor readings took 69.93 µs
+  instead of 105.53 µs on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Output is
+  unchanged.
 - `fastjson_encode()`, `fastjson_file_encode()`, and `fastjson_pointer_set()` with `JSON_HEX_TAG`, `JSON_HEX_AMP`, `JSON_HEX_APOS`, or `JSON_HEX_QUOT` skip the escape rewrite for strings that hold none of the characters those flags replace. With all four flags, encoding 200 short strings took 3.0 µs instead of 5.6 µs, and 100 three-field objects 6.4 µs instead of 9.0 µs (median of 301 runs of 500 calls, Linux x86-64, Intel Xeon @ 2.30GHz). Output is unchanged.
 - Indexed object merges in `fastjson_merge_patch()` size the result after accounting for replacements and deletions, rather than summing both input sizes. Applying a patch that removed three quarters of 8,192 inventory keys used 3,637,304 instead of 4,210,744 bytes of incremental peak PHP memory on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Output is unchanged.
 
