@@ -25,6 +25,14 @@ try {
     echo "threw: ", $e->getMessage(), "\n";
 }
 
+// NaN and Infinity literals in the document fail the read itself, so they
+// never reach the splice writer, with or without RELAXED.
+foreach (['{"x":NaN,"y":2}', '{"x":-Infinity,"y":2}'] as $doc) {
+    foreach ([0, FASTJSON_DECODE_RELAXED] as $flags) {
+        var_dump(fastjson_pointer_set($doc, '/y', 3, 512, $flags), fastjson_last_error() === JSON_ERROR_SYNTAX);
+    }
+}
+
 // A document with only finite numbers still round-trips normally.
 var_dump(fastjson_pointer_set('{"x":1.5,"y":2}', '/y', 9));
 ?>
@@ -33,4 +41,12 @@ bool(false)
 bool(true)
 Inf and NaN cannot be JSON encoded
 threw: Inf and NaN cannot be JSON encoded
+bool(false)
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(true)
 string(15) "{"x":1.5,"y":9}"
