@@ -536,6 +536,33 @@ static zend_never_inline bool dw_emit_array_slow(fastjson_dw_ctx *ctx,
     return true;
 }
 
+#if FASTJSON_HAVE_NATIVE_STACK_LIMIT
+/* These scalars cannot call userland or consume container depth. */
+static zend_always_inline bool dw_try_emit_simple_scalar(fastjson_dw_ctx *ctx, zval *item)
+{
+    switch (Z_TYPE_P(item)) {
+        case IS_LONG:
+            if (UNEXPECTED(fastjson_oom_pending())) return false;
+            dw_emit_long(ctx, Z_LVAL_P(item));
+            return true;
+        case IS_NULL:
+            if (UNEXPECTED(fastjson_oom_pending())) return false;
+            smart_str_appendl(&ctx->buf, "null", 4);
+            return true;
+        case IS_TRUE:
+            if (UNEXPECTED(fastjson_oom_pending())) return false;
+            smart_str_appendl(&ctx->buf, "true", 4);
+            return true;
+        case IS_FALSE:
+            if (UNEXPECTED(fastjson_oom_pending())) return false;
+            smart_str_appendl(&ctx->buf, "false", 5);
+            return true;
+        default:
+            return false;
+    }
+}
+#endif
+
 /* Keep the error-only discard and pretty-print paths out of the common
  * encoder's register allocation. */
 static zend_never_inline bool dw_emit_array(fastjson_dw_ctx *ctx, HashTable *ht,
@@ -590,27 +617,7 @@ static zend_never_inline bool dw_emit_array(fastjson_dw_ctx *ctx, HashTable *ht,
             ZVAL_DEREF(item);
             if (!first) smart_str_appendc(&ctx->buf, ',');
 #if FASTJSON_HAVE_NATIVE_STACK_LIMIT
-            /* These scalars cannot call user code or consume container
-             * depth. Preserve the normal pending-OOM handling. */
-            switch (Z_TYPE_P(item)) {
-            case IS_LONG:
-                if (UNEXPECTED(fastjson_oom_pending())) break;
-                dw_emit_long(ctx, Z_LVAL_P(item));
-                first = false;
-                continue;
-            case IS_NULL:
-                if (UNEXPECTED(fastjson_oom_pending())) break;
-                smart_str_appendl(&ctx->buf, "null", 4);
-                first = false;
-                continue;
-            case IS_TRUE:
-                if (UNEXPECTED(fastjson_oom_pending())) break;
-                smart_str_appendl(&ctx->buf, "true", 4);
-                first = false;
-                continue;
-            case IS_FALSE:
-                if (UNEXPECTED(fastjson_oom_pending())) break;
-                smart_str_appendl(&ctx->buf, "false", 5);
+            if (dw_try_emit_simple_scalar(ctx, item)) {
                 first = false;
                 continue;
             }
@@ -650,6 +657,25 @@ static zend_never_inline bool dw_emit_array(fastjson_dw_ctx *ctx, HashTable *ht,
         Bucket *b = ht->arData;
         Bucket *end = b + ht->nNumUsed;
         bool first = true;
+#if FASTJSON_HAVE_NATIVE_STACK_LIMIT
+        /* Stay on the normal loop for small objects and non-scalar leads. */
+        if (ht->nNumOfElements >= 16) {
+            for (; b < end; b++) {
+                if (UNEXPECTED(Z_TYPE(b->val) == IS_UNDEF)) continue;
+                zval *item = &b->val;
+                ZVAL_DEREF(item);
+                uint8_t type = Z_TYPE_P(item);
+                if (type != IS_LONG && type != IS_NULL && type != IS_TRUE && type != IS_FALSE) break;
+                if (!first) smart_str_appendc(&ctx->buf, ',');
+                if (UNEXPECTED(!dw_emit_object_key(ctx, b->key, b->h)
+                        || (!dw_try_emit_simple_scalar(ctx, item) && !dw_encode_zval(ctx, item, child_depth)))) {
+                    return dw_array_fail(ctx, ht, (uint32_t)((b + 1) - ht->arData),
+                                         child_depth, false, need_recursion_guard);
+                }
+                first = false;
+            }
+        }
+#endif
         for (; b < end; b++) {
             if (UNEXPECTED(Z_TYPE(b->val) == IS_UNDEF)) continue;
             zval *item = &b->val;
