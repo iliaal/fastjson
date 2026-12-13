@@ -338,16 +338,26 @@ static bool dw_emit_double(fastjson_dw_ctx *ctx, double d)
         return true;
     }
 
-    if (!(ctx->flags & FASTJSON_ENCODE_PRESERVE_ZERO_FRACTION)
+    bool preserve_fraction = (ctx->flags & FASTJSON_ENCODE_PRESERVE_ZERO_FRACTION) != 0;
+    /* Up to 2^53-1 yyjson writes integral doubles as exact decimal digits
+     * followed by .0. Keep the existing wider shortcut without the flag. */
 #if SIZEOF_ZEND_LONG >= 8
-            && fabs(d) < 1e17
+    if (fabs(d) < (preserve_fraction ? 9007199254740992.0 : 1e17)) {
 #else
-            && fabs(d) <= (double)ZEND_LONG_MAX
+    if (fabs(d) <= (double)ZEND_LONG_MAX) {
 #endif
-        ) {
         zend_long l = (zend_long)d;
         if ((double)l == d) {
-            dw_emit_long(ctx, l);
+            if (!preserve_fraction) {
+                dw_emit_long(ctx, l);
+            } else {
+                smart_str_alloc(&ctx->buf, FASTJSON_NUM_INT_WORST + 2, 0);
+                char *start = ZSTR_VAL(ctx->buf.s);
+                char *end = fastjson_write_i64(start + ZSTR_LEN(ctx->buf.s), (int64_t)l);
+                *end++ = '.';
+                *end++ = '0';
+                ZSTR_LEN(ctx->buf.s) = (size_t)(end - start);
+            }
             return true;
         }
     }

@@ -2,6 +2,8 @@
 fastjson_encode: integer-valued doubles strip .0 by default; PRESERVE_ZERO_FRACTION keeps it
 --EXTENSIONS--
 fastjson
+--INI--
+serialize_precision=-1
 --FILE--
 <?php
 
@@ -50,6 +52,28 @@ foreach ($cases as $v) {
     }
 }
 echo "parity OK\n";
+
+$values = [-0.0, 0.0, -2147483648.0, 2147483647.0, 2147483648.0,
+    9007199254740991.0, 9007199254740992.0, -9007199254740991.0, 1.25];
+$flags = JSON_PRESERVE_ZERO_FRACTION;
+$file = tempnam(sys_get_temp_dir(), 'fastjson-fraction-');
+if ($file === false) {
+    throw new RuntimeException('could not create temporary file');
+}
+try {
+    foreach ([-1, 6] as $precision) {
+        ini_set('serialize_precision', (string) $precision);
+        $expected = json_encode($values, $flags);
+        if (fastjson_encode($values, $flags) !== $expected
+            || !fastjson_file_encode($file, $values, $flags)
+            || file_get_contents($file) !== $expected) {
+            throw new RuntimeException("file or string parity failure at precision $precision");
+        }
+    }
+} finally {
+    unlink($file);
+}
+echo "precision and file parity OK\n";
 ?>
 --EXPECT--
 string(1) "0"
@@ -72,3 +96,4 @@ string(15) "{"a":1,"b":2.5}"
 string(17) "{"a":1.0,"b":2.5}"
 ---
 parity OK
+precision and file parity OK
