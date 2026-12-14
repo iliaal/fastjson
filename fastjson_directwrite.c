@@ -478,74 +478,6 @@ static zend_never_inline bool dw_array_fail(fastjson_dw_ctx *ctx, HashTable *ht,
     return false;
 }
 
-static zend_never_inline bool dw_emit_array_slow(fastjson_dw_ctx *ctx,
-                                                 HashTable *ht,
-                                                 zend_long remaining_depth,
-                                                 bool as_list,
-                                                 bool need_recursion_guard)
-{
-    bool pretty = ctx->pretty_print;
-    zend_long child_depth = remaining_depth - 1;
-    smart_str_appendc(&ctx->buf, as_list ? '[' : '{');
-    if (pretty) {
-        ctx->indent_level++;
-    }
-
-    bool first = true;
-    if (as_list) {
-        zval *item;
-        ZEND_HASH_FOREACH_VAL(ht, item) {
-            ZVAL_DEREF(item);
-            if (!first) smart_str_appendc(&ctx->buf, ',');
-            if (pretty) dw_emit_newline_indent(ctx, ctx->indent_level);
-            if (UNEXPECTED(!dw_encode_zval(ctx, item, child_depth))) {
-#if PHP_VERSION_ID < 80200
-                uint32_t from = (uint32_t)((_p + 1) - __ht->arData);
-#else
-                uint32_t from = HT_IS_PACKED(__ht)
-                    ? (uint32_t)((_z + 1) - __ht->arPacked)
-                    : (uint32_t)(((Bucket *)_z + 1) - __ht->arData);
-#endif
-                if (pretty) ctx->indent_level--;
-                return dw_array_fail(ctx, ht, from, child_depth, true,
-                                     need_recursion_guard);
-            }
-            first = false;
-        } ZEND_HASH_FOREACH_END();
-    } else {
-        zend_string *key;
-        zend_ulong index;
-        zval *item;
-        ZEND_HASH_FOREACH_KEY_VAL(ht, index, key, item) {
-            ZVAL_DEREF(item);
-            if (!first) smart_str_appendc(&ctx->buf, ',');
-            if (pretty) dw_emit_newline_indent(ctx, ctx->indent_level);
-            if (UNEXPECTED(!dw_emit_object_key(ctx, key, index)
-                    || !dw_encode_zval(ctx, item, child_depth))) {
-#if PHP_VERSION_ID < 80200
-                uint32_t from = (uint32_t)((_p + 1) - __ht->arData);
-#else
-                uint32_t from = HT_IS_PACKED(__ht)
-                    ? (uint32_t)(__z - __ht->arPacked)
-                    : (uint32_t)((Bucket *)__z - __ht->arData);
-#endif
-                if (pretty) ctx->indent_level--;
-                return dw_array_fail(ctx, ht, from, child_depth, false,
-                                     need_recursion_guard);
-            }
-            first = false;
-        } ZEND_HASH_FOREACH_END();
-    }
-    if (pretty) {
-        ctx->indent_level--;
-        dw_emit_newline_indent(ctx, ctx->indent_level);
-    }
-    smart_str_appendc(&ctx->buf, as_list ? ']' : '}');
-
-    if (need_recursion_guard) GC_UNPROTECT_RECURSION(ht);
-    return true;
-}
-
 #if FASTJSON_HAVE_NATIVE_STACK_LIMIT
 /* These scalars cannot call userland or consume container depth. */
 static zend_always_inline bool dw_try_emit_simple_scalar(fastjson_dw_ctx *ctx, zval *item)
@@ -571,7 +503,83 @@ static zend_always_inline bool dw_try_emit_simple_scalar(fastjson_dw_ctx *ctx, z
             return false;
     }
 }
+#define DW_TRY_SIMPLE_SCALAR(ctx, item) dw_try_emit_simple_scalar(ctx, item)
+#else
+#define DW_TRY_SIMPLE_SCALAR(ctx, item) false
 #endif
+
+static zend_never_inline bool dw_emit_array_slow(fastjson_dw_ctx *ctx,
+                                                 HashTable *ht,
+                                                 zend_long remaining_depth,
+                                                 bool as_list,
+                                                 bool need_recursion_guard)
+{
+    bool pretty = ctx->pretty_print;
+    zend_long child_depth = remaining_depth - 1;
+    smart_str_appendc(&ctx->buf, as_list ? '[' : '{');
+    if (pretty) {
+        ctx->indent_level++;
+    }
+
+    bool first = true;
+    if (as_list) {
+        zval *item;
+        ZEND_HASH_FOREACH_VAL(ht, item) {
+            ZVAL_DEREF(item);
+            if (!first) smart_str_appendc(&ctx->buf, ',');
+            if (pretty) dw_emit_newline_indent(ctx, ctx->indent_level);
+            if (DW_TRY_SIMPLE_SCALAR(ctx, item)) {
+                first = false;
+                continue;
+            }
+            if (UNEXPECTED(!dw_encode_zval(ctx, item, child_depth))) {
+#if PHP_VERSION_ID < 80200
+                uint32_t from = (uint32_t)((_p + 1) - __ht->arData);
+#else
+                uint32_t from = HT_IS_PACKED(__ht)
+                    ? (uint32_t)((_z + 1) - __ht->arPacked)
+                    : (uint32_t)(((Bucket *)_z + 1) - __ht->arData);
+#endif
+                if (pretty) ctx->indent_level--;
+                return dw_array_fail(ctx, ht, from, child_depth, true,
+                                     need_recursion_guard);
+            }
+            first = false;
+        } ZEND_HASH_FOREACH_END();
+    } else {
+        zend_string *key;
+        zend_ulong index;
+        zval *item;
+        ZEND_HASH_FOREACH_KEY_VAL(ht, index, key, item) {
+            ZVAL_DEREF(item);
+            if (!first) smart_str_appendc(&ctx->buf, ',');
+            if (pretty) dw_emit_newline_indent(ctx, ctx->indent_level);
+            if (UNEXPECTED(!dw_emit_object_key(ctx, key, index)
+                    || (!DW_TRY_SIMPLE_SCALAR(ctx, item)
+                        && !dw_encode_zval(ctx, item, child_depth)))) {
+#if PHP_VERSION_ID < 80200
+                uint32_t from = (uint32_t)((_p + 1) - __ht->arData);
+#else
+                uint32_t from = HT_IS_PACKED(__ht)
+                    ? (uint32_t)(__z - __ht->arPacked)
+                    : (uint32_t)((Bucket *)__z - __ht->arData);
+#endif
+                if (pretty) ctx->indent_level--;
+                return dw_array_fail(ctx, ht, from, child_depth, false,
+                                     need_recursion_guard);
+            }
+            first = false;
+        } ZEND_HASH_FOREACH_END();
+    }
+    if (pretty) {
+        ctx->indent_level--;
+        dw_emit_newline_indent(ctx, ctx->indent_level);
+    }
+    smart_str_appendc(&ctx->buf, as_list ? ']' : '}');
+
+    if (need_recursion_guard) GC_UNPROTECT_RECURSION(ht);
+    return true;
+}
 
 /* Keep the error-only discard and pretty-print paths out of the common
  * encoder's register allocation. */
