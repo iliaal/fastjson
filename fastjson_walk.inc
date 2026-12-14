@@ -136,41 +136,55 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
         zend_hash_real_init_packed(Z_ARRVAL_P(out));
         yyjson_val *first = yyjson_arr_get_first(val);
 #if !FJ_WALK_SANITIZE
-        /* Grouped text columns can reuse a result-owned string. Only opt in
-         * when the first two flat elements already show the repetition. */
+        /* Sample a grouped or alternating column before using result-owned
+         * strings. Flat layout is required for direct element addresses. */
         if (n >= 16 && yyjson_is_str(first) && yyjson_is_str(first + 1)
                 && unsafe_yyjson_arr_is_flat(val)) {
             size_t width = yyjson_get_len(first);
-            if (width >= 16 && width <= 128 && yyjson_get_len(first + 1) == width
-                    && memcmp(yyjson_get_str(first), yyjson_get_str(first + 1), width) == 0) {
-                zend_string *last = NULL; /* borrowed from the packed output */
-                bool fill_ok = true;
-                ZEND_HASH_FILL_PACKED(Z_ARRVAL_P(out)) {
-                    for (size_t i = 0; i < n; i++) {
-                        if (UNEXPECTED(fastjson_oom_pending())) {
-                            fill_ok = false;
-                            break;
-                        }
-                        yyjson_val *item = first + i;
-                        zval child;
-                        if (yyjson_is_str(item) && yyjson_get_len(item) == width) {
-                            const char *bytes = yyjson_get_str(item);
-                            if (last == NULL || memcmp(ZSTR_VAL(last), bytes, width) != 0) {
-                                last = zend_string_init(bytes, width, 0);
-                                ZVAL_STR(&child, last);
-                            } else {
-                                ZVAL_STR_COPY(&child, last);
+            if (width >= 16 && width <= 128 && yyjson_get_len(first + 1) == width) {
+                const char *a = yyjson_get_str(first);
+                const char *b = yyjson_get_str(first + 1);
+                bool grouped = memcmp(a, b, width) == 0;
+                bool alternating = !grouped
+                    && yyjson_is_str(first + 2) && yyjson_is_str(first + 3)
+                    && yyjson_get_len(first + 2) == width && yyjson_get_len(first + 3) == width
+                    && memcmp(a, yyjson_get_str(first + 2), width) == 0
+                    && memcmp(b, yyjson_get_str(first + 3), width) == 0;
+                if (grouped || alternating) {
+                    zend_string *last = NULL; /* borrowed from the packed output */
+                    zend_string *previous = NULL;
+                    bool fill_ok = true;
+                    ZEND_HASH_FILL_PACKED(Z_ARRVAL_P(out)) {
+                        for (size_t i = 0; i < n; i++) {
+                            if (UNEXPECTED(fastjson_oom_pending())) {
+                                fill_ok = false;
+                                break;
                             }
-                        } else if (UNEXPECTED(!FJ_WALK_LEAF_NAME(wctx, item,
-                                                           remaining_depth - 1, &child))) {
-                            zval_ptr_dtor(&child);
-                            fill_ok = false;
-                            break;
+                            yyjson_val *item = first + i;
+                            zval child;
+                            if (yyjson_is_str(item) && yyjson_get_len(item) == width) {
+                                const char *bytes = yyjson_get_str(item);
+                                if (last != NULL && memcmp(ZSTR_VAL(last), bytes, width) == 0) {
+                                    ZVAL_STR_COPY(&child, last);
+                                } else if (previous != NULL
+                                        && memcmp(ZSTR_VAL(previous), bytes, width) == 0) {
+                                    ZVAL_STR_COPY(&child, previous);
+                                } else {
+                                    if (alternating) previous = last;
+                                    last = zend_string_init(bytes, width, 0);
+                                    ZVAL_STR(&child, last);
+                                }
+                            } else if (UNEXPECTED(!FJ_WALK_LEAF_NAME(wctx, item,
+                                                               remaining_depth - 1, &child))) {
+                                zval_ptr_dtor(&child);
+                                fill_ok = false;
+                                break;
+                            }
+                            ZEND_HASH_FILL_ADD(&child);
                         }
-                        ZEND_HASH_FILL_ADD(&child);
-                    }
-                } ZEND_HASH_FILL_END();
-                return fill_ok;
+                    } ZEND_HASH_FILL_END();
+                    return fill_ok;
+                }
             }
         }
 #endif

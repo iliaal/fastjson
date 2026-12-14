@@ -1,5 +1,5 @@
 --TEST--
-Long grouped strings in flat decoded arrays share storage without changing values
+Long repeated strings in flat decoded arrays share storage without changing values
 --EXTENSIONS--
 fastjson
 --FILE--
@@ -61,6 +61,49 @@ if ($control !== $short || $shared !== $values || count($control) !== 15 || coun
 foreach ([0, 4] as $i) {
     if ($refcount($shared[$i]) <= $refcount($control[$i])) {
         throw new RuntimeException('Equal decoded strings were not shared');
+    }
+}
+// The alternating sample uses the same-width strings in A/B/A/B order.
+// A different string with the same length and a NUL are not aliases.
+$c = substr_replace($a, 'X', 3, 1);
+$nul = substr_replace($b, "\0", 12, 1);
+$alternating = [$a, $b, $a, $b, null, $a, $b, $c, $b, $a, $nul, $b, [], $a, $a . '!', $b];
+$short = array_slice($alternating, 0, 15);
+$control = fastjson_decode(json_encode($short, JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
+$file = tempnam(sys_get_temp_dir(), 'fastjson-alternating-');
+try {
+    $json = json_encode($alternating, JSON_THROW_ON_ERROR);
+    $wrapped = '{"column":' . $json . '}';
+    file_put_contents($file, $json);
+    foreach ([
+        fastjson_decode($json, true, 512, JSON_THROW_ON_ERROR),
+        fastjson_file_decode($file, true, 512, JSON_THROW_ON_ERROR),
+        fastjson_pointer_get($wrapped, '/column', true, 512, JSON_THROW_ON_ERROR),
+        fastjson_merge_patch('{"column":[]}', $wrapped, true, 512, JSON_THROW_ON_ERROR)['column'],
+    ] as $decoded) {
+        if ($decoded !== $alternating || $refcount($decoded[0]) <= $refcount($control[0])
+            || $refcount($decoded[1]) <= $refcount($control[1])) {
+            throw new RuntimeException('Alternating strings did not share without changing values');
+        }
+        $decoded[0][0] = 'W';
+        if ($decoded[2] !== $a || $decoded[1] !== $b) {
+            throw new RuntimeException('A write changed another alternating cell');
+        }
+    }
+} finally {
+    unlink($file);
+}
+
+foreach ([
+    [$alternating, JSON_INVALID_UTF8_IGNORE],
+    [$alternating, JSON_INVALID_UTF8_SUBSTITUTE],
+    [[...$alternating, [$a, $b]], 0],
+    [[...array_slice($alternating, 0, 3), $c, ...array_slice($alternating, 4)], 0],
+] as [$row, $flags]) {
+    $decoded = fastjson_decode(json_encode($row, JSON_THROW_ON_ERROR), true, 512,
+        $flags | JSON_THROW_ON_ERROR);
+    if ($decoded !== $row || $refcount($decoded[0]) !== $refcount($control[0])) {
+        throw new RuntimeException('A fallback changed a decoded cell or unexpectedly shared it');
     }
 }
 echo "OK\n";
