@@ -1159,6 +1159,8 @@ static void fj_merge_index_init(fj_merge_index *index, yyjson_val *object)
     }
 
     yyjson_val *key;
+    /* After resolving a duplicate, adjacent copies can reuse its index slot. */
+    fj_merge_member *duplicate = NULL;
     yyjson_obj_iter iter;
     yyjson_obj_iter_init(object, &iter);
     while ((key = yyjson_obj_iter_next(&iter))) {
@@ -1167,13 +1169,23 @@ static void fj_merge_index_init(fj_merge_index *index, yyjson_val *object)
         }
         const char *str = yyjson_get_str(key);
         size_t len = yyjson_get_len(key);
-        fj_merge_member *member = zend_hash_str_find_ptr(
-            &index->by_key, str, len);
-        if (member == NULL) {
-            member = &index->members[index->count++];
+        if (UNEXPECTED(duplicate != NULL)) {
+            if (len == yyjson_get_len(duplicate->key)
+                    && memcmp(str, yyjson_get_str(duplicate->key), len) == 0) {
+                duplicate->value = yyjson_obj_iter_get_val(key);
+                continue;
+            }
+            duplicate = NULL;
+        }
+        fj_merge_member *member = &index->members[index->count];
+        if (EXPECTED(zend_hash_str_add_ptr(&index->by_key, str, len, member))) {
+            index->count++;
             member->key = key;
             member->state.emitted = false;
-            zend_hash_str_add_ptr(&index->by_key, str, len, member);
+        } else {
+            member = zend_hash_str_find_ptr(&index->by_key, str, len);
+            ZEND_ASSERT(member != NULL);
+            duplicate = member;
         }
         member->value = yyjson_obj_iter_get_val(key);
     }
