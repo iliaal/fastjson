@@ -33,14 +33,6 @@ typedef enum {
     FJ_STRING_SIZE_TOO_LARGE,
 } fj_string_size_status;
 
-/* Compute yyjson_write_string_to_buf()'s exact output length, including
- * quotes, while validating UTF-8. Used only for large strings so the writer
- * does not reserve its 6x worst case when the actual output is much smaller. */
-fj_string_size_status fastjson_json_string_size(const char *s, size_t len,
-                                                 yyjson_write_flag flags,
-                                                 size_t *out_len,
-                                                 bool *copyable_ascii);
-
 /* Append one large JSON string to `buf` with exact capacity. On OK the
  * smart-string length is advanced; other statuses leave it unchanged. */
 fj_string_size_status fastjson_write_large_json_string(

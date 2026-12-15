@@ -421,15 +421,6 @@ yyjson_doc *fastjson_read_doc_alc(const char *json, size_t json_len,
     return doc;
 }
 
-yyjson_doc *fastjson_read_doc_ex(const char *json, size_t json_len,
-                                 zend_long flags,
-                                 yyjson_read_flag extra_yflags,
-                                 yyjson_read_err *err)
-{
-    return fastjson_read_doc_alc(json, json_len, flags, extra_yflags,
-                                 &fastjson_php_alc, err);
-}
-
 /* Parse and report a failure under the caller's throw contract. The caller
  * still owns input buffers and any previously parsed documents. */
 static yyjson_doc *fastjson_read_doc_with_alc(
