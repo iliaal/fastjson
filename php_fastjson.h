@@ -245,17 +245,6 @@ void fastjson_throw_read_error(const yyjson_read_err *err,
 void fastjson_set_read_error(const char *json, size_t json_len,
                              const yyjson_read_err *err);
 
-/* Read a JSON buffer into an immutable yyjson doc: decode-flag
- * translation, ext/json inf/nan exponent-overflow retry, and parse-error
- * UTF-8 reclassification. Returns the doc (caller frees with
- * yyjson_doc_free) or NULL with *err populated. extra_yflags is OR'd
- * into the translated flags (e.g. YYJSON_READ_VALIDATE_ONLY,
- * YYJSON_READ_NUMBER_AS_RAW). */
-yyjson_doc *fastjson_read_doc_ex(const char *json, size_t json_len,
-                                 zend_long flags,
-                                 yyjson_read_flag extra_yflags,
-                                 yyjson_read_err *err);
-
 /* Returns true if `s` contains an unquoted Inf, Infinity, or NaN
  * literal token (case-insensitive). The overflow-retry parse uses it to
  * reject inputs that mix overflow with a literal ext/json rejects. */

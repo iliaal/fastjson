@@ -780,24 +780,6 @@ static fj_string_size_status fastjson_json_string_size_from(
     return FJ_STRING_SIZE_OK;
 }
 
-fj_string_size_status fastjson_json_string_size(const char *s, size_t len,
-                                                 yyjson_write_flag flags,
-                                                 size_t *out_len,
-                                                 bool *copyable_ascii)
-{
-    size_t prefix_len;
-    if (fastjson_string_is_copyable_ascii(s, len, flags, &prefix_len)) {
-        if (UNEXPECTED(len > ZSTR_MAX_LEN - 2)) {
-            return FJ_STRING_SIZE_TOO_LARGE;
-        }
-        *out_len = len + 2;
-        *copyable_ascii = true;
-        return FJ_STRING_SIZE_OK;
-    }
-    *copyable_ascii = false;
-    return fastjson_json_string_size_from(s, len, prefix_len, flags, out_len);
-}
-
 fj_string_size_status fastjson_write_large_json_string(
     smart_str *buf, const char *s, size_t len, yyjson_write_flag flags)
 {
