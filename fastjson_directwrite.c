@@ -581,6 +581,211 @@ static zend_never_inline bool dw_emit_array_slow(fastjson_dw_ctx *ctx,
     return true;
 }
 
+/* ext/json checks $depth when a container closes, after encoding its
+ * members, so a hard error inside an over-deep container wins over the depth
+ * error. Without partial output, walk the over-deep container in encode order
+ * and record the first error ext/json would stop at: a member string's
+ * UTF-8, a recursive container, an unsupported type, a non-backed enum, or,
+ * once the walk enters a nested container, that container's own result.
+ * INF and NaN are skipped because the depth error replaces them. The walk
+ * stops with the depth error at a JsonSerializable object or an object with
+ * custom property handlers, hooks or laziness, so it runs no user code.
+ * Always returns false with the error recorded. */
+static bool dw_probe_depth_ht(fastjson_dw_ctx *ctx, HashTable *ht,
+                              zend_refcounted *recursion_rc,
+                              bool skip_mangled);
+
+static bool dw_probe_depth_fail(fastjson_dw_ctx *ctx)
+{
+    dw_set_error(ctx, FASTJSON_ERROR_DEPTH, "Maximum stack depth exceeded");
+    return false;
+}
+
+static bool dw_probe_depth_object(fastjson_dw_ctx *ctx, zend_object *obj,
+                                  bool serializable_this);
+
+static bool dw_probe_depth_member_inner(fastjson_dw_ctx *ctx, zval *zv);
+
+/* Returns true to continue with the next member, false with the error set. */
+static bool dw_probe_depth_member(fastjson_dw_ctx *ctx, zval *zv)
+{
+    ZVAL_DEREF(zv);
+    if (Z_TYPE_P(zv) != IS_ARRAY && Z_TYPE_P(zv) != IS_OBJECT) {
+        return dw_probe_depth_member_inner(ctx, zv);
+    }
+    if (UNEXPECTED(zend_call_stack_overflowed(EG(stack_limit)))) {
+        return dw_probe_depth_fail(ctx);
+    }
+#if !FASTJSON_HAVE_NATIVE_STACK_LIMIT
+    if (ctx->call_depth >= 1024) {
+        return dw_probe_depth_fail(ctx);
+    }
+    ctx->call_depth++;
+    bool ok = dw_probe_depth_member_inner(ctx, zv);
+    ctx->call_depth--;
+    return ok;
+#else
+    return dw_probe_depth_member_inner(ctx, zv);
+#endif
+}
+
+static bool dw_probe_depth_member_inner(fastjson_dw_ctx *ctx, zval *zv)
+{
+    ZVAL_DEREF(zv);
+    switch (Z_TYPE_P(zv)) {
+    case IS_NULL:
+    case IS_TRUE:
+    case IS_FALSE:
+    case IS_LONG:
+    case IS_DOUBLE:
+        return true;
+    case IS_STRING:
+        /* A JSON_NUMERIC_CHECK numeric string is ASCII, so it passes too. */
+        return dw_discard_string(ctx, Z_STRVAL_P(zv), Z_STRLEN_P(zv));
+    case IS_ARRAY:
+        return dw_probe_depth_ht(ctx, Z_ARRVAL_P(zv),
+                                 (zend_refcounted *)Z_ARRVAL_P(zv), false);
+    case IS_OBJECT: {
+        zend_object *obj = Z_OBJ_P(zv);
+        zend_class_entry *ce = obj->ce;
+        if (ce->ce_flags & ZEND_ACC_ENUM) {
+            if (ce->num_interfaces != 0
+                    && fastjson_json_serializable_ce != NULL
+                    && instanceof_function(ce, fastjson_json_serializable_ce)) {
+                return dw_probe_depth_fail(ctx);
+            }
+            if (ce->enum_backing_type == IS_UNDEF) {
+                dw_set_error(ctx, FASTJSON_ERROR_NON_BACKED_ENUM,
+                    "Non-backed enums have no default serialization");
+                return false;
+            }
+            return dw_probe_depth_member(ctx, zend_enum_fetch_case_value(obj));
+        }
+        return dw_probe_depth_object(ctx, obj, false);
+    }
+    default:
+        dw_set_error(ctx, FASTJSON_ERROR_UNSUPPORTED_TYPE,
+            "Type is not supported");
+        return false;
+    }
+}
+
+static bool dw_probe_depth_ht(fastjson_dw_ctx *ctx, HashTable *ht,
+                              zend_refcounted *recursion_rc,
+                              bool skip_mangled)
+{
+    bool guard = !(GC_FLAGS(recursion_rc) & GC_IMMUTABLE);
+    if (guard) {
+        if (GC_IS_RECURSIVE(recursion_rc)) {
+            dw_set_error(ctx, FASTJSON_ERROR_RECURSION, "Recursion detected");
+            return false;
+        }
+        GC_PROTECT_RECURSION(recursion_rc);
+    }
+    bool member_failed = false;
+    zend_string *key;
+    zval *item;
+    ZEND_HASH_FOREACH_STR_KEY_VAL(ht, key, item) {
+        if (skip_mangled && key && ZSTR_LEN(key) > 0
+                && ZSTR_VAL(key)[0] == '\0') {
+            continue;
+        }
+        if (Z_TYPE_P(item) == IS_INDIRECT) {
+            item = Z_INDIRECT_P(item);
+            if (Z_ISUNDEF_P(item)) {
+                continue;
+            }
+        }
+        if (key && !dw_discard_string(ctx, ZSTR_VAL(key), ZSTR_LEN(key))) {
+            member_failed = true;
+            break;
+        }
+        if (!dw_probe_depth_member(ctx, item)) {
+            member_failed = true;
+            break;
+        }
+    } ZEND_HASH_FOREACH_END();
+    if (guard) {
+        GC_UNPROTECT_RECURSION(recursion_rc);
+    }
+    return member_failed ? false : dw_probe_depth_fail(ctx);
+}
+
+/* serializable_this: obj is the $this that its jsonSerialize() returned, so
+ * ext/json walks its properties instead of calling jsonSerialize() again. */
+static bool dw_probe_depth_object(fastjson_dw_ctx *ctx, zend_object *obj,
+                                  bool serializable_this)
+{
+    zend_class_entry *ce = obj->ce;
+    if ((!serializable_this && ce->num_interfaces != 0
+                && fastjson_json_serializable_ce != NULL
+                && instanceof_function(ce, fastjson_json_serializable_ce))
+            || obj->handlers->get_properties != zend_std_get_properties
+            || obj->handlers->get_properties_for != NULL
+#if PHP_VERSION_ID >= 80400
+            || ce->num_hooked_props != 0
+            || zend_object_is_lazy(obj)
+#endif
+            ) {
+        return dw_probe_depth_fail(ctx);
+    }
+    if (obj->properties != NULL) {
+        return dw_probe_depth_ht(ctx, obj->properties,
+                                 (zend_refcounted *)obj->properties, true);
+    }
+    /* Declared properties only, as in the emit fast path. */
+    if (GC_IS_RECURSIVE(obj)) {
+        dw_set_error(ctx, FASTJSON_ERROR_RECURSION, "Recursion detected");
+        return false;
+    }
+    GC_PROTECT_RECURSION(obj);
+    bool member_failed = false;
+    zend_property_info **infos = ce->properties_info_table;
+    for (int pi = 0; pi < ce->default_properties_count; pi++) {
+        zend_property_info *info = infos[pi];
+        if (info == NULL || !(info->flags & ZEND_ACC_PUBLIC)) {
+            continue;
+        }
+        zval *item = &obj->properties_table[pi];
+        if (Z_ISUNDEF_P(item)) {
+            continue;
+        }
+        if (!dw_discard_string(ctx, ZSTR_VAL(info->name), ZSTR_LEN(info->name))
+                || !dw_probe_depth_member(ctx, item)) {
+            member_failed = true;
+            break;
+        }
+    }
+    GC_UNPROTECT_RECURSION(obj);
+    return member_failed ? false : dw_probe_depth_fail(ctx);
+}
+
+/* $depth ran out at this container. Partial output keeps truncating the
+ * subtree to null (a documented divergence); otherwise report the error
+ * ext/json would stop at. */
+static zend_never_inline ZEND_COLD bool dw_depth_exceeded(
+        fastjson_dw_ctx *ctx, zval *container, bool serializable_this)
+{
+    if (ctx->partial_output) {
+        return dw_partial_or_fail(ctx, FASTJSON_ERROR_DEPTH,
+            "Maximum stack depth exceeded", false);
+    }
+    if (serializable_this) {
+        return dw_probe_depth_object(ctx, Z_OBJ_P(container), true);
+    }
+    return dw_probe_depth_member(ctx, container);
+}
+
+/* Arrays build their zval here so the hot emit loop keeps no address-taken
+ * local. */
+static zend_never_inline ZEND_COLD bool dw_depth_exceeded_ht(
+        fastjson_dw_ctx *ctx, HashTable *ht)
+{
+    zval container;
+    ZVAL_ARR(&container, ht);
+    return dw_depth_exceeded(ctx, &container, false);
+}
+
 /* Keep the error-only discard and pretty-print paths out of the common
  * encoder's register allocation. */
 static zend_never_inline bool dw_emit_array(fastjson_dw_ctx *ctx, HashTable *ht,
@@ -592,8 +797,7 @@ static zend_never_inline bool dw_emit_array(fastjson_dw_ctx *ctx, HashTable *ht,
             "Maximum stack depth exceeded", false);
     }
     if (UNEXPECTED(remaining_depth <= 0)) {
-        return dw_partial_or_fail(ctx, FASTJSON_ERROR_DEPTH,
-            "Maximum stack depth exceeded", false);
+        return dw_depth_exceeded_ht(ctx, ht);
     }
 
     if (ht->nNumOfElements == 0) {
@@ -759,8 +963,7 @@ static bool dw_emit_jsonserializable(fastjson_dw_ctx *ctx, zval *zv,
         dw_json_guard_unprotect(&guard);
         bool ok;
         if (remaining_depth <= 0) {
-            ok = dw_partial_or_fail(ctx, FASTJSON_ERROR_DEPTH,
-                "Maximum stack depth exceeded", false);
+            ok = dw_depth_exceeded(ctx, &retval, true);
         } else {
             ok = dw_emit_object_props(ctx, &retval, remaining_depth);
         }
@@ -806,8 +1009,7 @@ static bool dw_emit_object(fastjson_dw_ctx *ctx, zval *zv,
     /* JsonSerializable and backed enums dispatch first because scalar
      * results do not add a container level. */
     if (UNEXPECTED(remaining_depth <= 0)) {
-        return dw_partial_or_fail(ctx, FASTJSON_ERROR_DEPTH,
-            "Maximum stack depth exceeded", false);
+        return dw_depth_exceeded(ctx, zv, false);
     }
 
     /* Property hooks and nested serializers can detach the walked object. */
@@ -1100,8 +1302,7 @@ static bool dw_discard_array(fastjson_dw_ctx *ctx, HashTable *ht,
             "Maximum stack depth exceeded", false);
     }
     if (remaining_depth <= 0) {
-        return dw_partial_or_fail(ctx, FASTJSON_ERROR_DEPTH,
-            "Maximum stack depth exceeded", false);
+        return dw_depth_exceeded_ht(ctx, ht);
     }
 
     bool need_recursion_guard = !(GC_FLAGS(ht) & GC_IMMUTABLE);
@@ -1238,8 +1439,7 @@ static bool dw_discard_object(fastjson_dw_ctx *ctx, zval *zv,
         return dw_discard_zval(ctx, backing, remaining_depth);
     }
     if (remaining_depth <= 0) {
-        return dw_partial_or_fail(ctx, FASTJSON_ERROR_DEPTH,
-            "Maximum stack depth exceeded", false);
+        return dw_depth_exceeded(ctx, zv, false);
     }
     return dw_discard_object_props(ctx, zv, remaining_depth);
 }

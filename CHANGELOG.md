@@ -43,6 +43,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Without `JSON_PARTIAL_OUTPUT_ON_ERROR`, `fastjson_encode()`, `fastjson_file_encode()`, and `fastjson_pointer_set()` values report the error `json_encode()` stops at inside a container deeper than `$depth`, such as malformed UTF-8, a resource, recursion, or a non-backed enum, instead of `JSON_ERROR_DEPTH`. A `JsonSerializable` object in that subtree still ends the check with the depth error.
 - Avoid Zend depth-range deprecation warnings when building on PHP 8.7, without changing depth validation or error handling.
 - `fastjson_file_decode()` on a directory now fails with `Failed to read file` instead of reporting the parse error `input length is 0`, so it no longer throws under `JSON_THROW_ON_ERROR`.
 
