@@ -19,6 +19,7 @@
 #include <math.h>
 
 #include "php.h"
+#include "main/php_main.h"
 #include "Zend/zend_enum.h"
 #include "Zend/zend_exceptions.h"
 #include "Zend/zend_interfaces.h"
@@ -601,21 +602,32 @@ static bool dw_probe_depth_fail(fastjson_dw_ctx *ctx)
     return false;
 }
 
-/* A member name inside the over-deep subtree. PHP 8.4 json_encode() stops at
- * a malformed name. PHP 8.1-8.3 record the UTF-8 error and keep walking, so
- * the next hard error, or the depth error when the container closes,
- * replaces it. */
+/* json_encode() stops at a malformed member name from PHP 8.4.28, 8.5.13 and
+ * 8.6.0 on, the first releases with php-src de6ffebd1a2. Earlier releases
+ * record the UTF-8 error and keep walking, so the next hard error, or the
+ * depth error when the container closes, replaces it. The check reads the
+ * running PHP, which can be a newer patch than the headers fastjson was
+ * built against. */
+static bool dw_native_stops_at_bad_key(void)
+{
+#if PHP_VERSION_ID < 80400
+    return false;
+#elif PHP_VERSION_ID < 80600
+    unsigned int v = php_version_id();
+    return v >= 80513 || (v >= 80428 && v < 80500);
+#else
+    return true;
+#endif
+}
+
+/* A member name inside the over-deep subtree; see dw_native_stops_at_bad_key(). */
 static zend_always_inline bool dw_probe_depth_key(fastjson_dw_ctx *ctx,
                                                   const char *s, size_t len)
 {
     if (EXPECTED(dw_discard_string(ctx, s, len))) {
         return true;
     }
-#if PHP_VERSION_ID < 80400
-    return ctx->error.code == FASTJSON_ERROR_UTF8;
-#else
-    return false;
-#endif
+    return ctx->error.code == FASTJSON_ERROR_UTF8 && !dw_native_stops_at_bad_key();
 }
 
 static bool dw_probe_depth_object(fastjson_dw_ctx *ctx, zend_object *obj,

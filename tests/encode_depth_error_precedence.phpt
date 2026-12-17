@@ -100,8 +100,9 @@ foreach ($cases as $label => [$value, $depth, $flags]) {
         $fast === $native && $fastError === $nativeError ? 'same' : 'DIFF');
 }
 
-/* A malformed member name: PHP 8.4 json_encode() stops at it, PHP 8.1-8.3
- * keep walking, so a later hard error or the depth error replaces it. */
+/* A malformed member name: json_encode() stops at it from PHP 8.4.28, 8.5.13
+ * and 8.6.0 on (php-src de6ffebd1a2); earlier releases keep walking, so a
+ * later hard error or the depth error replaces it. */
 $keyedCases = [
     'malformed key'            => [[["\xFF" => 1]], 1],
     'malformed key then utf8'  => [[["\xFF" => "\xFF"]], 1],
