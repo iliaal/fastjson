@@ -601,6 +601,23 @@ static bool dw_probe_depth_fail(fastjson_dw_ctx *ctx)
     return false;
 }
 
+/* A member name inside the over-deep subtree. PHP 8.4 json_encode() stops at
+ * a malformed name. PHP 8.1-8.3 record the UTF-8 error and keep walking, so
+ * the next hard error, or the depth error when the container closes,
+ * replaces it. */
+static zend_always_inline bool dw_probe_depth_key(fastjson_dw_ctx *ctx,
+                                                  const char *s, size_t len)
+{
+    if (EXPECTED(dw_discard_string(ctx, s, len))) {
+        return true;
+    }
+#if PHP_VERSION_ID < 80400
+    return ctx->error.code == FASTJSON_ERROR_UTF8;
+#else
+    return false;
+#endif
+}
+
 static bool dw_probe_depth_object(fastjson_dw_ctx *ctx, zend_object *obj,
                                   bool serializable_this);
 
@@ -696,7 +713,7 @@ static bool dw_probe_depth_ht(fastjson_dw_ctx *ctx, HashTable *ht,
                 continue;
             }
         }
-        if (key && !dw_discard_string(ctx, ZSTR_VAL(key), ZSTR_LEN(key))) {
+        if (key && !dw_probe_depth_key(ctx, ZSTR_VAL(key), ZSTR_LEN(key))) {
             member_failed = true;
             break;
         }
@@ -750,7 +767,7 @@ static bool dw_probe_depth_object(fastjson_dw_ctx *ctx, zend_object *obj,
         if (Z_ISUNDEF_P(item)) {
             continue;
         }
-        if (!dw_discard_string(ctx, ZSTR_VAL(info->name), ZSTR_LEN(info->name))
+        if (!dw_probe_depth_key(ctx, ZSTR_VAL(info->name), ZSTR_LEN(info->name))
                 || !dw_probe_depth_member(ctx, item)) {
             member_failed = true;
             break;

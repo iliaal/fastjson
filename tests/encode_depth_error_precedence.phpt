@@ -100,13 +100,26 @@ foreach ($cases as $label => [$value, $depth, $flags]) {
         $fast === $native && $fastError === $nativeError ? 'same' : 'DIFF');
 }
 
-/* A malformed member name stops the walk as it does outside the depth check.
- * json_encode() matches from PHP 8.4; PHP 8.1-8.3 move on to the depth error. */
-$keyed = [["\xFF" => 1]];
-$native = json_encode($keyed, 0, 1);
-$nativeError = json_last_error();
-var_dump(fastjson_encode($keyed, 0, 1), fastjson_last_error());
-var_dump(PHP_VERSION_ID < 80400 || $nativeError === fastjson_last_error());
+/* A malformed member name: PHP 8.4 json_encode() stops at it, PHP 8.1-8.3
+ * keep walking, so a later hard error or the depth error replaces it. */
+$keyedCases = [
+    'malformed key'            => [[["\xFF" => 1]], 1],
+    'malformed key then utf8'  => [[["\xFF" => "\xFF"]], 1],
+    'malformed key then nan'   => [[["\xFF" => NAN]], 1],
+    'malformed key then deep'  => [[["\xFF" => [1]]], 1],
+    'malformed key, valid key' => [[["\xFF" => 1, 'b' => 2]], 1],
+    'malformed key deeper'     => [[['a' => ["\xFF" => 1]]], 1],
+    'malformed key at depth 2' => [[['a' => ["\xFF" => 1]]], 2],
+    'malformed key, resource'  => [[["\xFF" => 1, 'r' => $resource]], 1],
+];
+foreach ($keyedCases as $label => [$value, $depth]) {
+    $native = json_encode($value, 0, $depth);
+    $nativeError = json_last_error();
+    $fast = fastjson_encode($value, 0, $depth);
+    $fastError = fastjson_last_error();
+    printf("%s: %s\n", $label,
+        $fast === $native && $fastError === $nativeError ? 'same' : "DIFF native $nativeError fast $fastError");
+}
 
 /* fastjson_file_encode() and the fastjson_pointer_set() value share the path. */
 $file = tempnam(sys_get_temp_dir(), 'fj');
@@ -146,9 +159,14 @@ serializable enum: 1 same
 serializable object: 1 same
 INF before deep utf8: 5 same
 INF before deep object: 5 same
-bool(false)
-int(5)
-bool(true)
+malformed key: same
+malformed key then utf8: same
+malformed key then nan: same
+malformed key then deep: same
+malformed key, valid key: same
+malformed key deeper: same
+malformed key at depth 2: same
+malformed key, resource: same
 bool(false)
 int(5)
 bool(false)
