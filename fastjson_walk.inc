@@ -218,6 +218,19 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
                             ZEND_HASH_FILL_NEXT();
                             continue;
                         }
+                    } else if (tag == (YYJSON_TYPE_NUM | YYJSON_SUBTYPE_SINT)) {
+                        int64_t s = unsafe_yyjson_get_sint(item);
+#if SIZEOF_ZEND_LONG >= 8
+                        ZEND_HASH_FILL_SET_LONG((zend_long)s);
+                        ZEND_HASH_FILL_NEXT();
+                        continue;
+#else
+                        if (EXPECTED(s >= ZEND_LONG_MIN)) {
+                            ZEND_HASH_FILL_SET_LONG((zend_long)s);
+                            ZEND_HASH_FILL_NEXT();
+                            continue;
+                        }
+#endif
                     }
                     if ((tag & YYJSON_TYPE_MASK) == YYJSON_TYPE_BOOL) {
                         zval literal = {0};

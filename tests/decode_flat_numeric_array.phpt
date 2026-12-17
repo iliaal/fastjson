@@ -25,6 +25,25 @@ foreach ([15, 16, count($members)] as $length) {
 }
 $file = tempnam(sys_get_temp_dir(), 'fastjson-flags-');
 try {
+    $signed = '[' . str_repeat('-7,-42,-0,-2147483648,', 4)
+        . '-2147483649,-9223372036854775808,-9223372036854775809,17,1.5,[],null]';
+    file_put_contents($file, $signed);
+    foreach ([0, JSON_BIGINT_AS_STRING, JSON_INVALID_UTF8_SUBSTITUTE,
+              JSON_BIGINT_AS_STRING | JSON_INVALID_UTF8_IGNORE] as $flags) {
+        $flags |= JSON_THROW_ON_ERROR;
+        $want = json_decode($signed, true, 512, $flags);
+        foreach ([
+            fastjson_decode($signed, true, 512, $flags),
+            fastjson_file_decode($file, true, 512, $flags),
+            fastjson_pointer_get('{"v":' . $signed . '}', '/v', true, 512, $flags),
+            fastjson_merge_patch('{"v":[]}', '{"v":' . $signed . '}', true, 512, $flags)['v'],
+        ] as $got) {
+            if ($got !== $want) {
+                throw new RuntimeException("Mismatched signed integer array with flags $flags");
+            }
+        }
+    }
+
     $prefix = str_repeat('true,false,true,false,', 3);
     foreach ([
         '[' . $prefix . 'null,true,false]',
