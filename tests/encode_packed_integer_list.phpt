@@ -37,8 +37,17 @@ unset($hole[1]);
 var_dump(fastjson_encode($hole) === json_encode($hole));
 $hole[1] = 20;
 var_dump(fastjson_encode($hole) === json_encode($hole));
+/* Cross the writer's buffer-growth boundaries with a sign, a literal,
+ * a full-width integer and another integer immediately after it. */
+$long = array_merge(array_fill(0, 511, -12345), [true, PHP_INT_MIN, 7]);
+$expectedLong = json_encode($long);
+var_dump(fastjson_encode($long) === $expectedLong);
+var_dump(fastjson_pointer_set('{"values":null}', '/values', $long)
+    === '{"values":' . $expectedLong . '}');
 ?>
 --EXPECT--
+bool(true)
+bool(true)
 bool(true)
 bool(true)
 bool(true)

@@ -8,6 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Performance
 
+- Compact JSON writes an integer and its preceding comma together when
+  encoding packed PHP lists on PHP 8.3+ builds with Zend's native stack
+  limit checks. This applies to `fastjson_encode()`, `fastjson_file_encode()`,
+  and `fastjson_pointer_set()` replacement values. Encoding a column of
+  16,384 negative telemetry offsets took 48.00 µs instead of 60.02 µs
+  (AMD EPYC 9V74 Linux x86-64, PHP 8.4.28); output is unchanged.
 - With `JSON_PRETTY_PRINT`, `fastjson_encode()`, `fastjson_file_encode()`, and `fastjson_pointer_set()` replacement values write integer, Boolean, and null PHP array items directly on PHP 8.3+ builds with Zend's native stack-limit checks. Encoding a list of 100,000 integers took 0.78 ms instead of 0.92 ms, and 65,536 flags with occasional nulls 0.30 ms instead of 0.39 ms (median of 301 runs, Linux x86-64, Intel Xeon Processor @ 2.7 GHz, PHP 8.3.6). Output is unchanged.
 - Compact packed lists write null and boolean values directly on PHP 8.3+ builds with Zend native stack-limit checks. Encoding 8,192 availability flags with occasional nulls took 16.33 µs instead of 61.67 µs on Linux x86-64 (PHP 8.4.28). Output is unchanged.
 - Compact JSON encoding writes integers in packed PHP lists directly on PHP 8.3+ builds with Zend's native stack-limit checks. Both `fastjson_encode()` and `fastjson_file_encode()` use the path. Encoding a page of 8,192 integer IDs took 43.17 µs instead of 64.74 µs; output and error handling are unchanged.
