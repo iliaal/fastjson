@@ -866,6 +866,23 @@ static zend_never_inline bool dw_emit_array(fastjson_dw_ctx *ctx, HashTable *ht,
             if (UNEXPECTED(Z_TYPE_P(p) == IS_UNDEF)) continue;
             zval *item = p;
             ZVAL_DEREF(item);
+#if FASTJSON_HAVE_NATIVE_STACK_LIMIT
+            if (Z_TYPE_P(item) == IS_LONG) {
+                if (UNEXPECTED(fastjson_oom_pending())) {
+                    ctx->hard_error = true;
+                    ctx->discard_aborted = true;
+                    return dw_array_fail(ctx, ht, (uint32_t)((p + 1) - ht->arPacked),
+                                         child_depth, true, need_recursion_guard);
+                }
+                smart_str_alloc(&ctx->buf, FASTJSON_NUM_INT_WORST + 1, 0);
+                char *out = ZSTR_VAL(ctx->buf.s) + ZSTR_LEN(ctx->buf.s);
+                if (!first) *out++ = ',';
+                char *end_num = fastjson_write_i64(out, (int64_t)Z_LVAL_P(item));
+                ZSTR_LEN(ctx->buf.s) = (size_t)(end_num - ZSTR_VAL(ctx->buf.s));
+                first = false;
+                continue;
+            }
+#endif
             if (!first) smart_str_appendc(&ctx->buf, ',');
 #if FASTJSON_HAVE_NATIVE_STACK_LIMIT
             if (dw_try_emit_simple_scalar(ctx, item)) {
