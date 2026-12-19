@@ -141,7 +141,7 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
         if (n >= 16 && yyjson_is_str(first) && yyjson_is_str(first + 1)
                 && unsafe_yyjson_arr_is_flat(val)) {
             size_t width = yyjson_get_len(first);
-            if (width >= 16 && width <= 128 && yyjson_get_len(first + 1) == width) {
+            if (width >= 4 && width <= 128 && yyjson_get_len(first + 1) == width) {
                 const char *a = yyjson_get_str(first);
                 const char *b = yyjson_get_str(first + 1);
                 bool grouped = memcmp(a, b, width) == 0;
