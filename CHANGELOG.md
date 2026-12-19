@@ -46,6 +46,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Avoid Zend depth-range deprecation warnings when building on PHP 8.7, without changing depth validation or error handling.
 - `fastjson_file_decode()` on a directory now fails with `Failed to read file` instead of reporting the parse error `input length is 0`, so it no longer throws under `JSON_THROW_ON_ERROR`.
+- In object mode, `fastjson_decode()`, `fastjson_file_decode()`, `fastjson_pointer_get()`, and `fastjson_merge_patch()` report `JSON_ERROR_DEPTH`, as `json_decode()` does, when the value under a NUL-prefixed key such as `"\u0000a"` nests deeper than `$depth`, instead of `JSON_ERROR_INVALID_PROPERTY_NAME`.
 
 ## [0.11.0] - 2026-11-20
 

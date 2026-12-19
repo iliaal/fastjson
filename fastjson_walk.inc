@@ -343,14 +343,6 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
                 key_owned = true;
             }
 #endif
-            if (!assoc && UNEXPECTED(use_klen > 0 && use_key[0] == '\0')) {
-#if FJ_WALK_SANITIZE
-                if (key_owned) efree((char *)use_key);
-#endif
-                fastjson_set_error_code(FASTJSON_ERROR_INVALID_PROPERTY_NAME,
-                    "The decoded property name is invalid");
-                return false;
-            }
             zval child;
             if (UNEXPECTED(!FJ_WALK_LEAF_NAME(wctx, vval, child_depth,
                                               &child))) {
@@ -358,6 +350,17 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
                 if (key_owned) efree((char *)use_key);
 #endif
                 zval_ptr_dtor(&child);
+                return false;
+            }
+            /* After the value, as ext/json's parser adds a member only once
+             * its value is parsed: a depth error inside the value wins. */
+            if (!assoc && UNEXPECTED(use_klen > 0 && use_key[0] == '\0')) {
+#if FJ_WALK_SANITIZE
+                if (key_owned) efree((char *)use_key);
+#endif
+                zval_ptr_dtor(&child);
+                fastjson_set_error_code(FASTJSON_ERROR_INVALID_PROPERTY_NAME,
+                    "The decoded property name is invalid");
                 return false;
             }
             fj_insert_obj_member(ht, obj_share, assoc, use_key, use_klen,
