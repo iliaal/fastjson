@@ -8,6 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Performance
 
+- JSON Pointer paths starting with `/` and containing at most 16 segments
+  and no `~` now split directly into the inline segment buffer for
+  `fastjson_pointer_get()`, `fastjson_pointer_exists()`, and
+  `fastjson_pointer_set()`. Reading a five-segment shipping configuration
+  path took 159.64 ns instead of 256.86 ns on AMD EPYC 9V74 Linux x86-64
+  (PHP 8.4.28). Escapes, depth checks, and results are unchanged.
 - Compact JSON writes an integer and its preceding comma together when
   encoding packed PHP lists on PHP 8.3+ builds with Zend's native stack
   limit checks. This applies to `fastjson_encode()`, `fastjson_file_encode()`,

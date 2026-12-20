@@ -896,6 +896,28 @@ static bool fj_pointer_parse(const char *pointer, size_t pointer_len,
         return false;
     }
 
+    bool has_tilde = memchr(pointer + 1, '~', pointer_len - 1) != NULL;
+    if (EXPECTED(!has_tilde)) {
+        /* Plain paths that fit inline need no second separator scan. Keep
+         * the same depth check after the final segment has been counted. */
+        const char *segment = pointer + 1;
+        const char *end = pointer + pointer_len;
+        for (size_t i = 0; i < FASTJSON_POINTER_INLINE_SEGS; i++) {
+            const char *slash = memchr(segment, '/', (size_t)(end - segment));
+            plan->inline_segs[i].str = segment;
+            plan->inline_segs[i].len = (size_t)((slash ? slash : end) - segment);
+            if (slash == NULL) {
+                plan->nsegs = i + 1;
+                if (!fj_pointer_nsegs_ok(plan->nsegs, depth_limit, status)) {
+                    return false;
+                }
+                plan->segs = plan->inline_segs;
+                return true;
+            }
+            segment = slash + 1;
+        }
+    }
+
     plan->nsegs = fastjson_pointer_count_segments(pointer, pointer_len);
     if (!fj_pointer_nsegs_ok(plan->nsegs, depth_limit, status)) {
         /* Preserve syntax-error precedence without allocating a plan that
@@ -914,7 +936,6 @@ static bool fj_pointer_parse(const char *pointer, size_t pointer_len,
     plan->segs = plan->nsegs <= FASTJSON_POINTER_INLINE_SEGS
         ? plan->inline_segs
         : safe_emalloc(plan->nsegs, sizeof(*plan->segs), 0);
-    bool has_tilde = memchr(pointer + 1, '~', pointer_len - 1) != NULL;
     size_t storage_cap = 0;
     if (has_tilde) {
         if (pointer_len <= FASTJSON_POINTER_INLINE_STORAGE) {
