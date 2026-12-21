@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Performance
 
+- On SSE2 builds, JSON string writers copy an eight-byte clean ASCII tail
+  together when 8–15 bytes remain after any full vector copies. Encoding
+  512 mixed shipment records took 61.90 µs instead of 75.15 µs on Intel
+  Xeon Platinum 8573C Linux x86-64 (PHP 8.4.28); output is unchanged.
 - JSON Pointer paths starting with `/` and containing at most 16 segments
   and no `~` now split directly into the inline segment buffer for
   `fastjson_pointer_get()`, `fastjson_pointer_exists()`, and
