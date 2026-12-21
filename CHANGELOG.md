@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Performance
 
+- Short JSON strings (< 8 KiB) without `JSON_HEX_*` flags now write their quotes, optional leading comma, and object-key colon in a single buffer reserve during `fastjson_encode()`, `fastjson_file_encode()`, and `fastjson_pointer_set()` replacement encoding, resuming escaped tails from the first non-clean byte without rescanning. On PHP 8.3+ builds with Zend's native stack-limit checks, array and declared-property DTO loops also emit strings (when `JSON_NUMERIC_CHECK` is unset) and simple scalars (`int`, `bool`, `null`) directly. In `bench/perf_ideas.php` (5 interleaved runs, Intel Xeon Linux x86-64, PHP 8.4.27), `encode JsonSerializable` took 21.31 µs instead of 30.50 µs (-30.1% time), `pretty encode broad` 176.48 µs instead of 219.72 µs (-19.7% time), and `pretty encode deep` 8.42 µs instead of 9.73 µs (-13.5% time); output and error handling are unchanged.
 - On SSE2 builds, JSON string writers copy an eight-byte clean ASCII tail
   together when 8–15 bytes remain after any full vector copies. Encoding
   512 mixed shipment records took 61.90 µs instead of 75.15 µs on Intel
