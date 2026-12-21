@@ -211,6 +211,20 @@ static zend_always_inline size_t fastjson_copy_clean_ascii(
             _mm_storeu_si128((__m128i *)(dst + i), v);
         }
     }
+    /* A narrow load covers eight clean bytes without reading a full vector. */
+    if (len - i >= 8) {
+        const __m128i v = _mm_loadl_epi64((const __m128i *)(s + i));
+        __m128i bad = _mm_cmplt_epi8(v, _mm_set1_epi8(0x20));
+        bad = _mm_or_si128(bad, _mm_cmpeq_epi8(v, _mm_set1_epi8('"')));
+        bad = _mm_or_si128(bad, _mm_cmpeq_epi8(v, _mm_set1_epi8('\\')));
+        if (escape_slashes) {
+            bad = _mm_or_si128(bad, _mm_cmpeq_epi8(v, _mm_set1_epi8('/')));
+        }
+        if (EXPECTED((_mm_movemask_epi8(bad) & 0xff) == 0)) {
+            _mm_storel_epi64((__m128i *)(dst + i), v);
+            i += 8;
+        }
+    }
 #elif defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
     if (len >= 16) {
         const uint8x16_t v_sub = vdupq_n_u8(0x20);
