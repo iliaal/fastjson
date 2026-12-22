@@ -32,6 +32,8 @@ typedef struct fj_splice_ctx {
     zend_long          flags;
     yyjson_write_flag  yflags;
     bool               pretty;
+    bool               hex;
+    bool               copy_noesc;
     int                indent;
     const fastjson_pointer_repl *replacement;
     const fj_ptr_seg  *segs;
@@ -40,7 +42,7 @@ typedef struct fj_splice_ctx {
     bool               settable;
 } fj_splice_ctx;
 
-static bool fj_splice_reserve(fj_splice_ctx *ctx, size_t add)
+static zend_always_inline bool fj_splice_reserve(fj_splice_ctx *ctx, size_t add)
 {
     size_t cur = ctx->buf.s ? ZSTR_LEN(ctx->buf.s) : 0;
     if (UNEXPECTED(add > ZSTR_MAX_LEN - cur)) {
@@ -82,34 +84,39 @@ static inline void fj_splice_newline_indent(fj_splice_ctx *ctx, int level)
     fastjson_append_newline_indent(&ctx->buf, level);
 }
 
-static bool fj_splice_write_string_ex(fj_splice_ctx *ctx, const char *s,
-                                      size_t len, bool noesc)
+/* Finish a string whose opening quote and first pos bytes, which need no
+ * escapes, are already in the buffer at start_pos. */
+static bool fj_splice_write_escaped_tail(fj_splice_ctx *ctx, size_t start_pos,
+                                         const char *s, size_t len, size_t pos)
+{
+    size_t tail_len = len - pos;
+    if (UNEXPECTED(tail_len > (ZSTR_MAX_LEN - 2 - pos) / 6)) {
+        ctx->status = FJ_SPLICE_TOO_LARGE;
+        return false;
+    }
+    /* Advance ZSTR_LEN over opening quote + clean prefix so reallocation preserves them. */
+    ZSTR_LEN(ctx->buf.s) = start_pos + 1 + pos;
+    if (!fj_splice_reserve(ctx, tail_len * 6 + 2)) {
+        ZSTR_LEN(ctx->buf.s) = start_pos;
+        return false;
+    }
+    char *at = ZSTR_VAL(ctx->buf.s) + start_pos + pos;
+    char saved = *at;
+    char *end = yyjson_write_string_to_buf(at, s + pos, tail_len, ctx->yflags);
+    *at = saved;
+    if (UNEXPECTED(end == NULL)) {
+        ZSTR_LEN(ctx->buf.s) = start_pos;
+        ctx->status = FJ_SPLICE_INVALID_UTF8;
+        return false;
+    }
+    ZSTR_LEN(ctx->buf.s) = (size_t)(end - ZSTR_VAL(ctx->buf.s));
+    return true;
+}
+
+static bool fj_splice_write_string(fj_splice_ctx *ctx, const char *s,
+                                   size_t len)
 {
     size_t start_pos = ctx->buf.s ? ZSTR_LEN(ctx->buf.s) : 0;
-    /* yyjson sets YYJSON_SUBTYPE_NOESC when the parsed source string had zero
-     * escapes and clean UTF-8; when slashes/unicode are unescaped and no
-     * JSON_HEX_* bit is active, copy directly without re-scanning. */
-    if (noesc
-            && (ctx->yflags & (YYJSON_WRITE_ESCAPE_SLASHES
-                               | YYJSON_WRITE_ESCAPE_UNICODE)) == 0
-            && (ctx->flags & FASTJSON_ENCODE_HEX_MASK) == 0) {
-        if (UNEXPECTED(len > ZSTR_MAX_LEN - 2)) {
-            ctx->status = FJ_SPLICE_TOO_LARGE;
-            return false;
-        }
-        if (!fj_splice_reserve(ctx, len + 2)) {
-            return false;
-        }
-        char *cur = ZSTR_VAL(ctx->buf.s) + start_pos;
-        cur[0] = '"';
-        if (len > 0) {
-            memcpy(cur + 1, s, len);
-        }
-        cur[len + 1] = '"';
-        ZSTR_LEN(ctx->buf.s) = start_pos + len + 2;
-        return true;
-    }
-
     if (UNEXPECTED(fastjson_string_wants_sized_writer(&ctx->buf, len))) {
         fj_string_size_status size_status = fastjson_write_large_json_string(
             &ctx->buf, s, len, ctx->yflags);
@@ -141,35 +148,108 @@ static bool fj_splice_write_string_ex(fj_splice_ctx *ctx, const char *s,
         return fj_splice_apply_hex_escapes(ctx, start_pos, s, len);
     }
 
-    size_t tail_len = len - pos;
-    if (UNEXPECTED(tail_len > (ZSTR_MAX_LEN - 2 - pos) / 6)) {
-        ctx->status = FJ_SPLICE_TOO_LARGE;
+    if (!fj_splice_write_escaped_tail(ctx, start_pos, s, len, pos)) {
         return false;
     }
-    /* Advance ZSTR_LEN over opening quote + clean prefix so reallocation preserves them. */
-    ZSTR_LEN(ctx->buf.s) = start_pos + 1 + pos;
-    if (!fj_splice_reserve(ctx, tail_len * 6 + 2)) {
-        ZSTR_LEN(ctx->buf.s) = start_pos;
-        return false;
-    }
-    cur = ZSTR_VAL(ctx->buf.s) + start_pos;
-    char *at = cur + pos;
-    char saved = *at;
-    char *end = yyjson_write_string_to_buf(at, s + pos, tail_len, ctx->yflags);
-    *at = saved;
-    if (UNEXPECTED(end == NULL)) {
-        ZSTR_LEN(ctx->buf.s) = start_pos;
-        ctx->status = FJ_SPLICE_INVALID_UTF8;
-        return false;
-    }
-    ZSTR_LEN(ctx->buf.s) = (size_t)(end - ZSTR_VAL(ctx->buf.s));
     return fj_splice_apply_hex_escapes(ctx, start_pos, s, len);
 }
 
-static inline bool fj_splice_write_string(fj_splice_ctx *ctx, const char *s,
-                                          size_t len)
+/* memcpy() for document strings, most of them short: 4 to 16 bytes take two
+ * overlapping fixed-size copies, and fewer a byte loop. */
+static zend_always_inline void fj_splice_copy(char *dst, const char *src,
+                                              size_t len)
 {
-    return fj_splice_write_string_ex(ctx, s, len, false);
+    if (len > 16) {
+        memcpy(dst, src, len);
+    } else if (len >= 8) {
+        memcpy(dst, src, 8);
+        memcpy(dst + len - 8, src + len - 8, 8);
+    } else if (len >= 4) {
+        memcpy(dst, src, 4);
+        memcpy(dst + len - 4, src + len - 4, 4);
+    } else {
+        for (size_t i = 0; i < len; i++) {
+            dst[i] = src[i];
+        }
+    }
+}
+
+/* Write a document string and the separators around it. A string that needs no
+ * escapes shares one reserve with them, unless a JSON_HEX_* flag or its length
+ * sends it to fj_splice_write_string(). */
+static zend_always_inline bool fj_splice_write_doc_string(
+    fj_splice_ctx *ctx, const yyjson_val *val, bool comma, bool colon)
+{
+    const char *s = yyjson_get_str(FJ_IMUT_VAL(val));
+    size_t len = yyjson_get_len(FJ_IMUT_VAL(val));
+    /* yyjson sets YYJSON_SUBTYPE_NOESC when the parsed source string had zero
+     * escapes and clean UTF-8, so it can be copied without another scan. */
+    bool copy = ctx->copy_noesc
+        && yyjson_get_subtype(FJ_IMUT_VAL(val)) == YYJSON_SUBTYPE_NOESC;
+    if (UNEXPECTED(!copy
+            && (ctx->hex || len >= FASTJSON_EXACT_STRING_THRESHOLD))) {
+        if (comma) {
+            smart_str_appendc(&ctx->buf, ',');
+        }
+        if (!fj_splice_write_string(ctx, s, len)) {
+            return false;
+        }
+        if (colon) {
+            smart_str_appendc(&ctx->buf, ':');
+        }
+        return true;
+    }
+    if (!fj_splice_reserve(ctx, len + 4)) {
+        return false;
+    }
+    char *cur = ZSTR_VAL(ctx->buf.s) + ZSTR_LEN(ctx->buf.s);
+    if (comma) {
+        *cur++ = ',';
+    }
+    *cur++ = '"';
+    if (copy) {
+        fj_splice_copy(cur, s, len);
+    } else {
+        size_t pos = fastjson_copy_clean_ascii(cur, s, len,
+            (ctx->yflags & YYJSON_WRITE_ESCAPE_SLASHES) != 0);
+        if (UNEXPECTED(pos != len)) {
+            if (!fj_splice_write_escaped_tail(ctx,
+                    (size_t)(cur - ZSTR_VAL(ctx->buf.s)) - 1, s, len, pos)) {
+                return false;
+            }
+            if (colon) {
+                smart_str_appendc(&ctx->buf, ':');
+            }
+            return true;
+        }
+    }
+    cur += len;
+    *cur++ = '"';
+    if (colon) {
+        *cur++ = ':';
+    }
+    ZSTR_LEN(ctx->buf.s) = (size_t)(cur - ZSTR_VAL(ctx->buf.s));
+    return true;
+}
+
+/* Write an untouched member name and the separators around it. */
+static bool fj_splice_write_key(fj_splice_ctx *ctx, const yyjson_val *key,
+                                bool comma)
+{
+    if (ctx->pretty) {
+        if (comma) {
+            smart_str_appendc(&ctx->buf, ',');
+            comma = false;
+        }
+        fj_splice_newline_indent(ctx, ctx->indent);
+    }
+    if (!fj_splice_write_doc_string(ctx, key, comma, true)) {
+        return false;
+    }
+    if (ctx->pretty) {
+        smart_str_appendc(&ctx->buf, ' ');
+    }
+    return true;
 }
 
 /* fastjson_pointer_set() reads the document it walks (any non-empty pointer)
@@ -290,7 +370,7 @@ static bool fj_splice_write_raw(fj_splice_ctx *ctx, const yyjson_val *val)
 }
 
 static bool fj_splice_write_full(fj_splice_ctx *ctx, const yyjson_val *val,
-                                 size_t remaining_depth);
+                                 bool comma, size_t remaining_depth);
 static bool fj_splice_write_array_full(fj_splice_ctx *ctx,
                                        const yyjson_val *arr,
                                        size_t remaining_depth);
@@ -314,8 +394,10 @@ static bool fj_splice_depth_fail(fj_splice_ctx *ctx)
     return false;
 }
 
+/* comma asks for a separator before the value. Compact arrays pass it down so
+ * that a short string and its separator are written together. */
 static bool fj_splice_write_full(fj_splice_ctx *ctx, const yyjson_val *val,
-                                 size_t remaining_depth)
+                                 bool comma, size_t remaining_depth)
 {
     if (UNEXPECTED(remaining_depth == 0)) {
         return fj_splice_depth_fail(ctx);
@@ -323,6 +405,12 @@ static bool fj_splice_write_full(fj_splice_ctx *ctx, const yyjson_val *val,
     if (UNEXPECTED(fastjson_oom_pending())) {
         ctx->status = FJ_SPLICE_WRITE_FAIL;
         return false;
+    }
+    if (yyjson_is_str(FJ_IMUT_VAL(val))) {
+        return fj_splice_write_doc_string(ctx, val, comma, false);
+    }
+    if (comma) {
+        smart_str_appendc(&ctx->buf, ',');
     }
     switch (yyjson_get_type(FJ_IMUT_VAL(val))) {
     case YYJSON_TYPE_NULL:
@@ -337,11 +425,6 @@ static bool fj_splice_write_full(fj_splice_ctx *ctx, const yyjson_val *val,
         return true;
     case YYJSON_TYPE_NUM:
         return fj_splice_write_int(ctx, val);
-    case YYJSON_TYPE_STR:
-        return fj_splice_write_string_ex(
-            ctx, yyjson_get_str(FJ_IMUT_VAL(val)),
-            yyjson_get_len(FJ_IMUT_VAL(val)),
-            yyjson_get_subtype(FJ_IMUT_VAL(val)) == YYJSON_SUBTYPE_NOESC);
     case YYJSON_TYPE_RAW:
         return fj_splice_write_raw(ctx, val);
     case YYJSON_TYPE_ARR:
@@ -363,7 +446,7 @@ static bool fj_splice_write_replacement(fj_splice_ctx *ctx,
                                         size_t remaining_depth)
 {
     if (ctx->replacement->encoded == NULL) {
-        return fj_splice_write_full(ctx, ctx->replacement->repl,
+        return fj_splice_write_full(ctx, ctx->replacement->repl, false,
                                     remaining_depth);
     }
 
@@ -458,6 +541,21 @@ static bool fj_splice_write_object_key(fj_splice_ctx *ctx,
     return fj_splice_write_string(ctx, seg->str, seg->len);
 }
 
+/* Write an untouched array item and the separators before it. */
+static zend_always_inline bool fj_splice_write_item(
+    fj_splice_ctx *ctx, const yyjson_val *item, bool comma,
+    size_t remaining_depth)
+{
+    if (ctx->pretty) {
+        if (comma) {
+            smart_str_appendc(&ctx->buf, ',');
+            comma = false;
+        }
+        fj_splice_newline_indent(ctx, ctx->indent);
+    }
+    return fj_splice_write_full(ctx, item, comma, remaining_depth);
+}
+
 static bool fj_splice_write_array_full(fj_splice_ctx *ctx,
                                        const yyjson_val *arr,
                                        size_t remaining_depth)
@@ -478,13 +576,7 @@ static bool fj_splice_write_array_full(fj_splice_ctx *ctx,
     yyjson_arr_iter iter;
     yyjson_arr_iter_init(FJ_IMUT_VAL(arr), &iter);
     while ((item = yyjson_arr_iter_next(&iter))) {
-        if (!first) {
-            smart_str_appendc(&ctx->buf, ',');
-        }
-        if (pretty) {
-            fj_splice_newline_indent(ctx, ctx->indent);
-        }
-        if (!fj_splice_write_full(ctx, item, remaining_depth - 1)) {
+        if (!fj_splice_write_item(ctx, item, !first, remaining_depth - 1)) {
             return false;
         }
         first = false;
@@ -519,22 +611,10 @@ static bool fj_splice_write_object_full(fj_splice_ctx *ctx,
     yyjson_obj_iter_init(FJ_IMUT_VAL(obj), &iter);
     while ((key = yyjson_obj_iter_next(&iter))) {
         yyjson_val *child = yyjson_obj_iter_get_val(key);
-        if (!first) {
-            smart_str_appendc(&ctx->buf, ',');
-        }
-        if (pretty) {
-            fj_splice_newline_indent(ctx, ctx->indent);
-        }
-        if (!fj_splice_write_string_ex(
-                ctx, yyjson_get_str(key), yyjson_get_len(key),
-                yyjson_get_subtype(key) == YYJSON_SUBTYPE_NOESC)) {
+        if (!fj_splice_write_key(ctx, key, !first)) {
             return false;
         }
-        smart_str_appendc(&ctx->buf, ':');
-        if (pretty) {
-            smart_str_appendc(&ctx->buf, ' ');
-        }
-        if (!fj_splice_write_full(ctx, child, remaining_depth - 1)) {
+        if (!fj_splice_write_full(ctx, child, false, remaining_depth - 1)) {
             return false;
         }
         first = false;
@@ -577,22 +657,26 @@ static bool fj_splice_write_array(fj_splice_ctx *ctx, const yyjson_val *arr,
     yyjson_arr_iter iter;
     yyjson_arr_iter_init(FJ_IMUT_VAL(arr), &iter);
     while ((item = yyjson_arr_iter_next(&iter))) {
+        if (cur_idx != want_idx) {
+            if (!fj_splice_write_item(ctx, item, cur_idx != 0,
+                                      remaining_depth - 1)) {
+                return false;
+            }
+            cur_idx++;
+            continue;
+        }
         if (cur_idx != 0) {
             smart_str_appendc(&ctx->buf, ',');
         }
         if (pretty) {
             fj_splice_newline_indent(ctx, ctx->indent);
         }
-        if (cur_idx == want_idx) {
-            if (seg_idx == ctx->nsegs - 1) {
-                if (!fj_splice_write_replacement(ctx, remaining_depth - 1)) {
-                    return false;
-                }
-            } else if (!fj_splice_write_at(ctx, item, seg_idx + 1,
-                                           remaining_depth - 1)) {
+        if (seg_idx == ctx->nsegs - 1) {
+            if (!fj_splice_write_replacement(ctx, remaining_depth - 1)) {
                 return false;
             }
-        } else if (!fj_splice_write_full(ctx, item, remaining_depth - 1)) {
+        } else if (!fj_splice_write_at(ctx, item, seg_idx + 1,
+                                       remaining_depth - 1)) {
             return false;
         }
         cur_idx++;
@@ -663,27 +747,15 @@ static bool fj_splice_write_object(fj_splice_ctx *ctx, const yyjson_val *obj,
             }
         }
 
-        if (!first) {
-            smart_str_appendc(&ctx->buf, ',');
-        }
-        if (pretty) {
-            fj_splice_newline_indent(ctx, ctx->indent);
-        }
-        if (!fj_splice_write_string_ex(
-                ctx, yyjson_get_str(key), yyjson_get_len(key),
-                yyjson_get_subtype(key) == YYJSON_SUBTYPE_NOESC)) {
+        if (!fj_splice_write_key(ctx, key, !first)) {
             return false;
-        }
-        smart_str_appendc(&ctx->buf, ':');
-        if (pretty) {
-            smart_str_appendc(&ctx->buf, ' ');
         }
         if (is_target) {
             if (!fj_splice_write_at(ctx, child, seg_idx + 1,
                                     remaining_depth - 1)) {
                 return false;
             }
-        } else if (!fj_splice_write_full(ctx, child, remaining_depth - 1)) {
+        } else if (!fj_splice_write_full(ctx, child, false, remaining_depth - 1)) {
             return false;
         }
         first = false;
@@ -774,7 +846,7 @@ static bool fj_splice_write_at(fj_splice_ctx *ctx, const yyjson_val *val,
         return false;
     }
     if (seg_idx >= ctx->nsegs) {
-        return fj_splice_write_full(ctx, val, remaining_depth);
+        return fj_splice_write_full(ctx, val, false, remaining_depth);
     }
     if (yyjson_is_obj(FJ_IMUT_VAL(val))) {
         return fj_splice_write_object(ctx, val, seg_idx, remaining_depth);
@@ -1169,6 +1241,10 @@ zend_string *fastjson_imut_pointer_set_write(yyjson_val *root,
     ctx.flags = flags;
     ctx.yflags = fastjson_translate_write_flags(flags, true);
     ctx.pretty = (flags & FASTJSON_ENCODE_PRETTY_PRINT) != 0;
+    ctx.hex = (flags & FASTJSON_ENCODE_HEX_MASK) != 0;
+    ctx.copy_noesc = !ctx.hex
+        && (ctx.yflags & (YYJSON_WRITE_ESCAPE_SLASHES
+                          | YYJSON_WRITE_ESCAPE_UNICODE)) == 0;
     ctx.replacement = replacement;
     ctx.status = FJ_SPLICE_OK;
     size_t init_cap = FASTJSON_SMART_STR_INIT_CAP;
