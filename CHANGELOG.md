@@ -59,6 +59,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `fastjson_decode()` used 1,794,264 instead of 2,449,464 bytes of incremental
   peak PHP memory on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Values are
   unchanged.
+- `fastjson_pointer_set()` writes compact strings that need no escapes together with their separators. A 2,000-order document with
+  `JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE` took 289 µs instead of 334 µs (median of 301 calls, Linux x86-64,
+  Intel Xeon @ 2.30GHz, PHP 8.3.6); default flags took 327 µs instead of 348 µs. Output is unchanged.
 
 ### Fixed
 
