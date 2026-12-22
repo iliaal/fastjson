@@ -67,32 +67,6 @@ static zend_long fastjson_effective_walk_depth(zend_long depth)
     FASTJSON_ENCODE_INVALID_UTF8_SUBSTITUTE | \
     FASTJSON_ENCODE_THROW_ON_ERROR)
 
-static size_t fj_write_uint64_dec(char *buf, uint64_t u)
-{
-    char tmp[24];
-    size_t n = 0;
-    do {
-        tmp[n++] = (char)('0' + (u % 10));
-        u /= 10;
-    } while (u != 0);
-    for (size_t i = 0; i < n; i++) {
-        buf[i] = tmp[n - 1 - i];
-    }
-    return n;
-}
-
-#if SIZEOF_ZEND_LONG < 8
-static size_t fj_write_sint64_dec(char *buf, int64_t s)
-{
-    if (s < 0) {
-        *buf++ = '-';
-        uint64_t u = (uint64_t)(-(s + 1)) + 1;
-        return 1 + fj_write_uint64_dec(buf, u);
-    }
-    return fj_write_uint64_dec(buf, (uint64_t)s);
-}
-#endif
-
 /* yyjson NUM -> zval. Real -> double; uint <= INT64_MAX -> long; a
  * larger uint becomes a decimal string under JSON_BIGINT_AS_STRING and
  * otherwise widens to double (ext/json never wraps it into a negative
@@ -108,7 +82,7 @@ static zend_always_inline void fj_num_to_zval(yyjson_val *val,
             ZVAL_LONG(out, (zend_long)u);
         } else if (flags & FASTJSON_DECODE_BIGINT_AS_STRING) {
             char buf[24];
-            size_t len = fj_write_uint64_dec(buf, u);
+            size_t len = (size_t)(fastjson_write_u64_large(buf, u) - buf);
             ZVAL_STRINGL(out, buf, len);
         } else {
             ZVAL_DOUBLE(out, (double)u);
@@ -122,7 +96,7 @@ static zend_always_inline void fj_num_to_zval(yyjson_val *val,
             ZVAL_LONG(out, (zend_long)s);
         } else if (flags & FASTJSON_DECODE_BIGINT_AS_STRING) {
             char buf[24];
-            size_t len = fj_write_sint64_dec(buf, s);
+            size_t len = (size_t)(fastjson_write_i64(buf, s) - buf);
             ZVAL_STRINGL(out, buf, len);
         } else {
             ZVAL_DOUBLE(out, (double)s);
