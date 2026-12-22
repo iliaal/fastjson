@@ -32,6 +32,10 @@ $packedStrings = [
     'clean/slash\\back"quote' . "\n\r\t\x00\x1f",
     "caf\xc3\xa9 \xe2\x82\xac \xf0\x9f\x98\x80",
     '<tag>&\'quote"',
+    '<tag>',
+    'x>y',
+    'a&b',
+    "it's",
     '42',
     '-3.5',
     ' 1e2',
@@ -50,6 +54,10 @@ $flagSets = [
     JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE,
     JSON_NUMERIC_CHECK,
     JSON_NUMERIC_CHECK | JSON_PRETTY_PRINT,
+    JSON_HEX_TAG,
+    JSON_HEX_AMP,
+    JSON_HEX_APOS,
+    JSON_HEX_QUOT,
     JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT,
     JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_PRETTY_PRINT,
     JSON_FORCE_OBJECT,
@@ -78,6 +86,9 @@ $smallAssoc = [
     'num_str' => '99',
     'slash/key' => 'a/b',
     '<hex>&\'"' => '<val>&\'"',
+    '<k>' => '<tag>',
+    'a&b' => 'x&y',
+    "k'1" => "it's",
     "utf8_\xc3\xa9" => "val_\xe2\x82\xac",
     0 => 'zero_int_key',
     -7 => 'neg_int_key',
@@ -133,8 +144,20 @@ $dto = new FastStringDto(
     "line1\n/path\\end",
     str_repeat('d', 8192),
 );
+/* Sole guard for slow/pretty list and declared-property DTO JSON_NUMERIC_CHECK paths; keep intact. */
+$dtoCleanHex = new FastStringDto(
+    8,
+    '<tag>',
+    false,
+    'a&b',
+    '456',
+    "it's",
+    'x>y',
+    'plain',
+);
 foreach ($flagSets as $flags) {
     assertSameEncode($dto, $flags, 'dto');
+    assertSameEncode($dtoCleanHex, $flags, 'dtoCleanHex');
 }
 
 $badDto = new FastStringDto(1, "ok", true, "bad\xFFutf8", '1', 'a', 'b', 'c');
