@@ -40,6 +40,8 @@ $json = $doc . ' ';
 var_dump(fastjson_decode($json, NAN)['a'] === str_repeat('y', 4980));
 $json = $doc . ' ';
 var_dump(fastjson_pointer_get($json, '/a', NAN) === str_repeat('y', 4980));
+$json = $doc . ' ';
+var_dump(fastjson_validate($json, 512, 0.5));
 ?>
 --EXPECT--
 bool(true)
@@ -51,5 +53,6 @@ bool(true)
 int(1)
 int(1)
 NULL
+bool(true)
 bool(true)
 bool(true)

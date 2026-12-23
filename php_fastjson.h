@@ -303,12 +303,17 @@ bool fastjson_utf8_well_formed(const char *s, size_t len);
 #if PHP_VERSION_ID >= 80400
 /* A frameless handler receives compiled variables by pointer. Coercing one
  * argument can run userland (__toString, an error handler) that reassigns
- * another argument's variable, so pin every argument before coercing any. */
-#define FJ_FLF_PIN(arg_num, tmp) \
+ * another argument's variable, so when any argument needs coercion, pin all
+ * of them before coercing any. `pin` must be true unless every argument
+ * already has the exact type its parser takes; those run no user code and
+ * stay borrowed. */
+#define FJ_FLF_PIN(pin, arg_num, tmp) \
     zval tmp; \
-    ZVAL_COPY(&tmp, arg ## arg_num); \
-    arg ## arg_num = &tmp
-#define FJ_FLF_PINNED_STR(arg_num, dest) \
+    if (UNEXPECTED(pin)) { \
+        ZVAL_COPY(&tmp, arg ## arg_num); \
+        arg ## arg_num = &tmp; \
+    }
+#define FJ_FLF_STR(arg_num, dest) \
     if (UNEXPECTED(!zend_parse_arg_str_ex(arg ## arg_num, &dest, \
             /* null_check */ false, arg_num, /* frameless */ true))) { \
         zend_wrong_parameter_type_error(arg_num, Z_EXPECTED_STRING, \
