@@ -1174,32 +1174,38 @@ flf_clean:
 
 ZEND_FRAMELESS_FUNCTION(fastjson_validate, 2)
 {
-    zval json_tmp;
+    FJ_FLF_PIN(1, json_tmp);
+    FJ_FLF_PIN(2, arg2_tmp);
     zend_string *json;
     zend_long depth;
 
-    Z_FLF_PARAM_STR(1, json, json_tmp);
+    FJ_FLF_PINNED_STR(1, json);
     Z_FLF_PARAM_LONG(2, depth);
     fastjson_validate_impl(ZSTR_VAL(json), ZSTR_LEN(json), depth, 0, return_value);
 
 flf_clean:
-    Z_FLF_PARAM_FREE_STR(1, json_tmp);
+    zval_ptr_dtor(&json_tmp);
+    zval_ptr_dtor(&arg2_tmp);
 }
 
 ZEND_FRAMELESS_FUNCTION(fastjson_validate, 3)
 {
-    zval json_tmp;
+    FJ_FLF_PIN(1, json_tmp);
+    FJ_FLF_PIN(2, arg2_tmp);
+    FJ_FLF_PIN(3, arg3_tmp);
     zend_string *json;
     zend_long depth;
     zend_long flags;
 
-    Z_FLF_PARAM_STR(1, json, json_tmp);
+    FJ_FLF_PINNED_STR(1, json);
     Z_FLF_PARAM_LONG(2, depth);
     Z_FLF_PARAM_LONG(3, flags);
     fastjson_validate_impl(ZSTR_VAL(json), ZSTR_LEN(json), depth, flags, return_value);
 
 flf_clean:
-    Z_FLF_PARAM_FREE_STR(1, json_tmp);
+    zval_ptr_dtor(&json_tmp);
+    zval_ptr_dtor(&arg2_tmp);
+    zval_ptr_dtor(&arg3_tmp);
 }
 #endif
 

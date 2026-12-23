@@ -594,12 +594,13 @@ flf_clean:
 
 ZEND_FRAMELESS_FUNCTION(fastjson_decode, 2)
 {
-    zval json_tmp;
+    FJ_FLF_PIN(1, json_tmp);
+    FJ_FLF_PIN(2, arg2_tmp);
     zend_string *json;
     bool assoc = false;
     bool assoc_is_null = true;
 
-    Z_FLF_PARAM_STR(1, json, json_tmp);
+    FJ_FLF_PINNED_STR(1, json);
     if (UNEXPECTED(!zend_parse_arg_bool_ex(arg2, &assoc, &assoc_is_null,
             /* check_null */ true, 2, /* frameless */ true))) {
         zend_wrong_parameter_type_error(2, Z_EXPECTED_BOOL_OR_NULL, arg2);
@@ -609,7 +610,8 @@ ZEND_FRAMELESS_FUNCTION(fastjson_decode, 2)
                          512, 0, return_value);
 
 flf_clean:
-    Z_FLF_PARAM_FREE_STR(1, json_tmp);
+    zval_ptr_dtor(&json_tmp);
+    zval_ptr_dtor(&arg2_tmp);
 }
 #endif
 
@@ -1032,29 +1034,32 @@ PHP_FUNCTION(fastjson_pointer_get)
 #if PHP_VERSION_ID >= 80400
 ZEND_FRAMELESS_FUNCTION(fastjson_pointer_get, 2)
 {
-    zval json_tmp, ptr_tmp;
+    FJ_FLF_PIN(1, json_tmp);
+    FJ_FLF_PIN(2, ptr_tmp);
     zend_string *json, *ptr;
 
-    Z_FLF_PARAM_STR(1, json, json_tmp);
-    Z_FLF_PARAM_STR(2, ptr, ptr_tmp);
+    FJ_FLF_PINNED_STR(1, json);
+    FJ_FLF_PINNED_STR(2, ptr);
     fastjson_pointer_get_impl(ZSTR_VAL(json), ZSTR_LEN(json),
                               ZSTR_VAL(ptr), ZSTR_LEN(ptr),
                               false, true, 512, 0, return_value);
 
 flf_clean:
-    Z_FLF_PARAM_FREE_STR(1, json_tmp);
-    Z_FLF_PARAM_FREE_STR(2, ptr_tmp);
+    zval_ptr_dtor(&json_tmp);
+    zval_ptr_dtor(&ptr_tmp);
 }
 
 ZEND_FRAMELESS_FUNCTION(fastjson_pointer_get, 3)
 {
-    zval json_tmp, ptr_tmp;
+    FJ_FLF_PIN(1, json_tmp);
+    FJ_FLF_PIN(2, ptr_tmp);
+    FJ_FLF_PIN(3, arg3_tmp);
     zend_string *json, *ptr;
     bool assoc = false;
     bool assoc_is_null = true;
 
-    Z_FLF_PARAM_STR(1, json, json_tmp);
-    Z_FLF_PARAM_STR(2, ptr, ptr_tmp);
+    FJ_FLF_PINNED_STR(1, json);
+    FJ_FLF_PINNED_STR(2, ptr);
     if (UNEXPECTED(!zend_parse_arg_bool_ex(arg3, &assoc, &assoc_is_null,
             /* check_null */ true, 3, /* frameless */ true))) {
         zend_wrong_parameter_type_error(3, Z_EXPECTED_BOOL_OR_NULL, arg3);
@@ -1065,8 +1070,9 @@ ZEND_FRAMELESS_FUNCTION(fastjson_pointer_get, 3)
                               assoc, assoc_is_null, 512, 0, return_value);
 
 flf_clean:
-    Z_FLF_PARAM_FREE_STR(1, json_tmp);
-    Z_FLF_PARAM_FREE_STR(2, ptr_tmp);
+    zval_ptr_dtor(&json_tmp);
+    zval_ptr_dtor(&ptr_tmp);
+    zval_ptr_dtor(&arg3_tmp);
 }
 #endif
 
@@ -1600,29 +1606,32 @@ PHP_FUNCTION(fastjson_merge_patch)
 #if PHP_VERSION_ID >= 80400
 ZEND_FRAMELESS_FUNCTION(fastjson_merge_patch, 2)
 {
-    zval target_tmp, patch_tmp;
+    FJ_FLF_PIN(1, target_tmp);
+    FJ_FLF_PIN(2, patch_tmp);
     zend_string *target, *patch;
 
-    Z_FLF_PARAM_STR(1, target, target_tmp);
-    Z_FLF_PARAM_STR(2, patch, patch_tmp);
+    FJ_FLF_PINNED_STR(1, target);
+    FJ_FLF_PINNED_STR(2, patch);
     fastjson_merge_patch_impl(ZSTR_VAL(target), ZSTR_LEN(target),
                               ZSTR_VAL(patch), ZSTR_LEN(patch),
                               false, true, 512, 0, return_value);
 
 flf_clean:
-    Z_FLF_PARAM_FREE_STR(1, target_tmp);
-    Z_FLF_PARAM_FREE_STR(2, patch_tmp);
+    zval_ptr_dtor(&target_tmp);
+    zval_ptr_dtor(&patch_tmp);
 }
 
 ZEND_FRAMELESS_FUNCTION(fastjson_merge_patch, 3)
 {
-    zval target_tmp, patch_tmp;
+    FJ_FLF_PIN(1, target_tmp);
+    FJ_FLF_PIN(2, patch_tmp);
+    FJ_FLF_PIN(3, arg3_tmp);
     zend_string *target, *patch;
     bool assoc = false;
     bool assoc_is_null = true;
 
-    Z_FLF_PARAM_STR(1, target, target_tmp);
-    Z_FLF_PARAM_STR(2, patch, patch_tmp);
+    FJ_FLF_PINNED_STR(1, target);
+    FJ_FLF_PINNED_STR(2, patch);
     if (UNEXPECTED(!zend_parse_arg_bool_ex(arg3, &assoc, &assoc_is_null,
             /* check_null */ true, 3, /* frameless */ true))) {
         zend_wrong_parameter_type_error(3, Z_EXPECTED_BOOL_OR_NULL, arg3);
@@ -1633,8 +1642,9 @@ ZEND_FRAMELESS_FUNCTION(fastjson_merge_patch, 3)
                               assoc, assoc_is_null, 512, 0, return_value);
 
 flf_clean:
-    Z_FLF_PARAM_FREE_STR(1, target_tmp);
-    Z_FLF_PARAM_FREE_STR(2, patch_tmp);
+    zval_ptr_dtor(&target_tmp);
+    zval_ptr_dtor(&patch_tmp);
+    zval_ptr_dtor(&arg3_tmp);
 }
 #endif
 
@@ -1709,36 +1719,40 @@ PHP_FUNCTION(fastjson_pointer_exists)
 #if PHP_VERSION_ID >= 80400
 ZEND_FRAMELESS_FUNCTION(fastjson_pointer_exists, 2)
 {
-    zval json_tmp, ptr_tmp;
+    FJ_FLF_PIN(1, json_tmp);
+    FJ_FLF_PIN(2, ptr_tmp);
     zend_string *json, *ptr;
 
-    Z_FLF_PARAM_STR(1, json, json_tmp);
-    Z_FLF_PARAM_STR(2, ptr, ptr_tmp);
+    FJ_FLF_PINNED_STR(1, json);
+    FJ_FLF_PINNED_STR(2, ptr);
     fastjson_pointer_exists_impl(ZSTR_VAL(json), ZSTR_LEN(json),
                                  ZSTR_VAL(ptr), ZSTR_LEN(ptr),
                                  0, return_value);
 
 flf_clean:
-    Z_FLF_PARAM_FREE_STR(1, json_tmp);
-    Z_FLF_PARAM_FREE_STR(2, ptr_tmp);
+    zval_ptr_dtor(&json_tmp);
+    zval_ptr_dtor(&ptr_tmp);
 }
 
 ZEND_FRAMELESS_FUNCTION(fastjson_pointer_exists, 3)
 {
-    zval json_tmp, ptr_tmp;
+    FJ_FLF_PIN(1, json_tmp);
+    FJ_FLF_PIN(2, ptr_tmp);
+    FJ_FLF_PIN(3, arg3_tmp);
     zend_string *json, *ptr;
     zend_long flags;
 
-    Z_FLF_PARAM_STR(1, json, json_tmp);
-    Z_FLF_PARAM_STR(2, ptr, ptr_tmp);
+    FJ_FLF_PINNED_STR(1, json);
+    FJ_FLF_PINNED_STR(2, ptr);
     Z_FLF_PARAM_LONG(3, flags);
     fastjson_pointer_exists_impl(ZSTR_VAL(json), ZSTR_LEN(json),
                                  ZSTR_VAL(ptr), ZSTR_LEN(ptr),
                                  flags, return_value);
 
 flf_clean:
-    Z_FLF_PARAM_FREE_STR(1, json_tmp);
-    Z_FLF_PARAM_FREE_STR(2, ptr_tmp);
+    zval_ptr_dtor(&json_tmp);
+    zval_ptr_dtor(&ptr_tmp);
+    zval_ptr_dtor(&arg3_tmp);
 }
 #endif
 
