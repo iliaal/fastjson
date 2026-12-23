@@ -35,6 +35,11 @@ var_dump(fastjson_merge_patch($json, $patch)?->b);
 $json = $doc . ' ';
 var_dump(fastjson_merge_patch($json, $patch, true)['b'] ?? null);
 var_dump($json);
+// NAN coerced to bool warns from PHP 8.5 on, which runs the error handler.
+$json = $doc . ' ';
+var_dump(fastjson_decode($json, NAN)['a'] === str_repeat('y', 4980));
+$json = $doc . ' ';
+var_dump(fastjson_pointer_get($json, '/a', NAN) === str_repeat('y', 4980));
 ?>
 --EXPECT--
 bool(true)
@@ -46,3 +51,5 @@ bool(true)
 int(1)
 int(1)
 NULL
+bool(true)
+bool(true)
