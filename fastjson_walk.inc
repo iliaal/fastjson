@@ -23,6 +23,9 @@
  *    zval_ptr_dtor frees partially built children exactly once.
  *  - remaining_depth follows ext/json's json_decode convention: a top-level
  *    scalar at depth 1 is allowed; a container needs depth >= 2.
+ *  - like is NULL or a finished value from the same position in an earlier
+ *    sibling. It is owned by the partly built result, only read here, and
+ *    only predicts keys: a wrong guess costs one key comparison.
  */
 
 static zend_always_inline bool FJ_WALK_STR_NAME(yyjson_val *val,
@@ -60,7 +63,7 @@ static zend_always_inline bool FJ_WALK_STR_NAME(yyjson_val *val,
 static zend_always_inline bool FJ_WALK_LEAF_NAME(const fj_walk_ctx *wctx,
                                                  yyjson_val *val,
                                                  zend_long remaining_depth,
-                                                 zval *out)
+                                                 const zval *like, zval *out)
 {
     switch (yyjson_get_type(val)) {
     case YYJSON_TYPE_NULL:
@@ -78,12 +81,13 @@ static zend_always_inline bool FJ_WALK_LEAF_NAME(const fj_walk_ctx *wctx,
         fj_raw_to_zval(val, out);
         return true;
     default:
-        return FJ_WALK_NAME(wctx, val, remaining_depth, out);
+        return FJ_WALK_NAME(wctx, val, remaining_depth, like, out);
     }
 }
 
 static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
-                         zend_long remaining_depth, zval *out)
+                         zend_long remaining_depth, const zval *like,
+                         zval *out)
 {
     if (UNEXPECTED(remaining_depth <= 0)) {
         fastjson_set_error_code(FASTJSON_ERROR_DEPTH,
@@ -175,7 +179,7 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
                                     ZVAL_STR(&child, last);
                                 }
                             } else if (UNEXPECTED(!FJ_WALK_LEAF_NAME(wctx, item,
-                                                               remaining_depth - 1, &child))) {
+                                                               remaining_depth - 1, NULL, &child))) {
                                 zval_ptr_dtor(&child);
                                 fill_ok = false;
                                 break;
@@ -246,7 +250,7 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
                     zval child;
                     if (UNEXPECTED(!FJ_WALK_LEAF_NAME(wctx, item,
                                                      remaining_depth - 1,
-                                                     &child))) {
+                                                     NULL, &child))) {
                         zval_ptr_dtor(&child);
                         fill_ok = false;
                         break;
@@ -261,6 +265,10 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
         yyjson_arr_iter_init(val, &iter);
         zend_long child_depth = remaining_depth - 1;
         bool fill_ok = true;
+        /* Borrowed copy of the item before the current one. */
+        zval previous;
+        ZVAL_UNDEF(&previous);
+        fj_like_first_item(like, &previous);
         ZEND_HASH_FILL_PACKED(Z_ARRVAL_P(out)) {
             while ((item = yyjson_arr_iter_next(&iter))) {
                 if (UNEXPECTED(fastjson_oom_pending())) {
@@ -269,11 +277,12 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
                 }
                 zval child;
                 if (UNEXPECTED(!FJ_WALK_LEAF_NAME(wctx, item, child_depth,
-                                                  &child))) {
+                                                  &previous, &child))) {
                     zval_ptr_dtor(&child);
                     fill_ok = false;
                     break;
                 }
+                ZVAL_COPY_VALUE(&previous, &child);
                 ZEND_HASH_FILL_ADD(&child);
             }
         } ZEND_HASH_FILL_END();
@@ -319,6 +328,8 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
                                    && !wctx->share->off)
             ? wctx->share : NULL;
         zend_long child_depth = remaining_depth - 1;
+        const Bucket *twin_next, *twin_end;
+        fj_like_members(like, &twin_next, &twin_end);
         yyjson_val *key;
         yyjson_obj_iter iter;
         yyjson_obj_iter_init(val, &iter);
@@ -343,14 +354,38 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
                 key_owned = true;
             }
 #endif
+            /* While the members repeat the sibling's names in its order, no
+             * name can be a duplicate, so they need no hashing or lookup. */
+            const Bucket *twin = NULL;
+            if (twin_next != twin_end) {
+                if (twin_next->key != NULL
+                        && ZSTR_LEN(twin_next->key) == use_klen
+                        && memcmp(ZSTR_VAL(twin_next->key), use_key, use_klen) == 0) {
+                    twin = twin_next++;
+                } else {
+                    twin_next = twin_end;
+                }
+            }
             zval child;
             if (UNEXPECTED(!FJ_WALK_LEAF_NAME(wctx, vval, child_depth,
+                                              twin != NULL ? &twin->val : NULL,
                                               &child))) {
 #if FJ_WALK_SANITIZE
                 if (key_owned) efree((char *)use_key);
 #endif
                 zval_ptr_dtor(&child);
                 return false;
+            }
+            if (twin != NULL) {
+                /* The table was sized for every member of this object. */
+                if (HT_FLAGS(ht) & HASH_FLAG_UNINITIALIZED) {
+                    zend_hash_real_init_mixed(ht);
+                }
+                _zend_hash_append(ht, twin->key, &child);
+#if FJ_WALK_SANITIZE
+                if (key_owned) efree((char *)use_key);
+#endif
+                continue;
             }
             /* After the value, as ext/json's parser adds a member only once
              * its value is parsed: a depth error inside the value wins. */

@@ -30,7 +30,8 @@ $cases = [
     '{"é":1}',
     '{"":1}',
 ];
-/* Padding past 4 KiB turns sharing on; the short form runs without it. */
+/* Padding past 4 KiB turns the shared key table on; the short form runs
+ * without it. */
 $pad = str_repeat('0,', 2100);
 foreach ($cases as $json) {
     same($json, false);
