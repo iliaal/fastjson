@@ -1204,6 +1204,36 @@ static bool dw_emit_object(fastjson_dw_ctx *ctx, zval *zv,
     return ok;
 }
 
+/* A lazy proxy's property view points into its real instance, which user code
+ * can release mid-walk by resetting the proxy. Call right after
+ * zend_get_properties_for(); pair with dw_release_properties(). */
+static zend_always_inline zend_object *dw_hold_proxy_instance(zend_object *obj)
+{
+#if PHP_VERSION_ID >= 80400
+    if (UNEXPECTED(zend_object_is_lazy_proxy(obj)
+            && zend_lazy_object_initialized(obj) && !EG(exception))) {
+        /* Returns the instance without running userland once initialized. */
+        zend_object *instance = zend_lazy_object_init(obj);
+        if (instance != NULL) {
+            GC_ADDREF(instance);
+        }
+        return instance;
+    }
+#else
+    (void)obj;
+#endif
+    return NULL;
+}
+
+static zend_always_inline void dw_release_properties(HashTable *props,
+                                                     zend_object *instance)
+{
+    zend_release_properties(props);
+    if (UNEXPECTED(instance != NULL)) {
+        OBJ_RELEASE(instance);
+    }
+}
+
 /* Encode an object's JSON property view as a `{...}` body, skipping the
  * JsonSerializable / enum dispatch dw_emit_object does up front. Called
  * directly for the jsonSerialize()-returns-$this case, which must emit
@@ -1329,6 +1359,7 @@ static bool dw_emit_object_props(fastjson_dw_ctx *ctx, zval *zv,
         smart_str_appendl(&ctx->buf, "{}", 2);
         return true;
     }
+    zend_object *instance = dw_hold_proxy_instance(obj);
 
     zend_refcounted *recursion_rc = (zend_refcounted *)props;
 #if PHP_VERSION_ID >= 80400
@@ -1339,7 +1370,7 @@ static bool dw_emit_object_props(fastjson_dw_ctx *ctx, zval *zv,
     bool need_recursion_guard = !(GC_FLAGS(recursion_rc) & GC_IMMUTABLE);
     if (need_recursion_guard) {
         if (GC_IS_RECURSIVE(recursion_rc)) {
-            zend_release_properties(props);
+            dw_release_properties(props, instance);
             return dw_partial_or_fail(ctx, FASTJSON_ERROR_RECURSION,
                 "Recursion detected", false);
         }
@@ -1388,7 +1419,7 @@ static bool dw_emit_object_props(fastjson_dw_ctx *ctx, zval *zv,
                 zval_ptr_dtor(&hook_rv);
                 if (need_recursion_guard) GC_UNPROTECT_RECURSION(recursion_rc);
                 if (body_open) ctx->indent_level--;
-                zend_release_properties(props);
+                dw_release_properties(props, instance);
                 return false;
             }
             item = hooked;
@@ -1429,7 +1460,7 @@ static bool dw_emit_object_props(fastjson_dw_ctx *ctx, zval *zv,
             if (release_hook_rv) zval_ptr_dtor(&hook_rv);
             if (need_recursion_guard) GC_UNPROTECT_RECURSION(recursion_rc);
             if (body_open) ctx->indent_level--;
-            zend_release_properties(props);
+            dw_release_properties(props, instance);
             ctx->serialize_precision = (int)PG(serialize_precision);
             return false;
         }
@@ -1446,7 +1477,7 @@ static bool dw_emit_object_props(fastjson_dw_ctx *ctx, zval *zv,
     smart_str_appendc(&ctx->buf, '}');
 
     if (need_recursion_guard) GC_UNPROTECT_RECURSION(recursion_rc);
-    zend_release_properties(props);
+    dw_release_properties(props, instance);
     return true;
 }
 
@@ -1588,6 +1619,7 @@ static bool dw_discard_object_props(fastjson_dw_ctx *ctx, zval *zv,
     if (props == NULL) {
         return !EG(exception);
     }
+    zend_object *instance = dw_hold_proxy_instance(obj);
 
     zend_refcounted *recursion_rc = (zend_refcounted *)props;
 #if PHP_VERSION_ID >= 80400
@@ -1598,7 +1630,7 @@ static bool dw_discard_object_props(fastjson_dw_ctx *ctx, zval *zv,
     bool need_recursion_guard = !(GC_FLAGS(recursion_rc) & GC_IMMUTABLE);
     if (need_recursion_guard) {
         if (GC_IS_RECURSIVE(recursion_rc)) {
-            zend_release_properties(props);
+            dw_release_properties(props, instance);
             return dw_partial_or_fail(ctx, FASTJSON_ERROR_RECURSION,
                 "Recursion detected", false);
         }
@@ -1608,7 +1640,7 @@ static bool dw_discard_object_props(fastjson_dw_ctx *ctx, zval *zv,
     bool ok = dw_discard_object_props_range(
         ctx, obj, props, 0, remaining_depth - 1);
     if (need_recursion_guard) GC_UNPROTECT_RECURSION(recursion_rc);
-    zend_release_properties(props);
+    dw_release_properties(props, instance);
     return ok;
 }
 

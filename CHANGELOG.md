@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - On PHP 8.4+, direct calls to `fastjson_decode()`, `fastjson_validate()`, `fastjson_pointer_get()`, `fastjson_pointer_exists()`, and `fastjson_merge_patch()` with two or three arguments no longer read freed memory when converting one argument (a `__toString()` method, or an error handler run for a deprecation or warning) reassigns the variable passed as another argument. Every argument now keeps the value it had at the call, as in a dynamic call.
+- Resetting a lazy proxy from a callback that runs while `fastjson_encode()` walks that proxy's properties no longer reads the released real instance. The properties the walk started with are encoded.
 - A lazy object whose initializer drops the last reference to it is no longer read after it is freed while `fastjson_encode()` scans the values that follow an encode error.
 
 ### Performance
