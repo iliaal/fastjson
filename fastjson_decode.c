@@ -292,12 +292,55 @@ void fastjson_key_cache_destroy(void *cache)
     }
 }
 
+/* Members of an already decoded sibling object, in insertion order; an empty
+ * range when like is not a decoded object with string keys. */
+static zend_always_inline void fj_like_members(const zval *like,
+                                               const Bucket **next,
+                                               const Bucket **end)
+{
+    const HashTable *ht = NULL;
+    if (like != NULL) {
+        if (Z_TYPE_P(like) == IS_ARRAY) {
+            ht = Z_ARRVAL_P(like);
+        } else if (Z_TYPE_P(like) == IS_OBJECT) {
+            ht = Z_OBJ_P(like)->properties;
+        }
+    }
+    if (ht == NULL || HT_IS_PACKED(ht)) {
+        *next = *end = NULL;
+        return;
+    }
+    *next = ht->arData;
+    *end = ht->arData + ht->nNumUsed;
+}
+
+/* Copy the first item of an already decoded sibling list into *item without
+ * taking a reference; leaves *item alone when like is not such a list. */
+static zend_always_inline void fj_like_first_item(const zval *like, zval *item)
+{
+    if (like == NULL || Z_TYPE_P(like) != IS_ARRAY) {
+        return;
+    }
+    const HashTable *ht = Z_ARRVAL_P(like);
+    if (!HT_IS_PACKED(ht)) {
+        return;
+    }
+    /* An empty list decodes to the shared empty array, which is not packed. */
+    ZEND_ASSERT(ht->nNumUsed > 0);
+#if PHP_VERSION_ID >= 80200
+    ZVAL_COPY_VALUE(item, &ht->arPacked[0]);
+#else
+    ZVAL_COPY_VALUE(item, &ht->arData[0].val);
+#endif
+}
+
 static bool fastjson_yyval_to_zval(const fj_walk_ctx *wctx, yyjson_val *val,
-                                   zend_long remaining_depth, zval *out);
+                                   zend_long remaining_depth,
+                                   const zval *like, zval *out);
 static bool fastjson_yyval_to_zval_sanitize(const fj_walk_ctx *wctx,
                                             yyjson_val *val,
                                             zend_long remaining_depth,
-                                            zval *out);
+                                            const zval *like, zval *out);
 
 /* Walker ownership and depth invariants are documented in fastjson_walk.inc. */
 #define FJ_WALK_NAME fastjson_yyval_to_zval
@@ -439,8 +482,8 @@ static bool fastjson_walk_doc_into(yyjson_doc *doc, yyjson_val *root,
     fj_key_cache *cache = fj_key_cache_acquire(yyjson_doc_get_read_size(doc));
     fj_walk_ctx wctx = { cache, flags, use_assoc };
     bool walk_ok = UNEXPECTED(FASTJSON_HAS_UTF8_HANDLING_FLAG(flags))
-        ? fastjson_yyval_to_zval_sanitize(&wctx, root, walk_depth, return_value)
-        : fastjson_yyval_to_zval(&wctx, root, walk_depth, return_value);
+        ? fastjson_yyval_to_zval_sanitize(&wctx, root, walk_depth, NULL, return_value)
+        : fastjson_yyval_to_zval(&wctx, root, walk_depth, NULL, return_value);
     fj_key_cache_release(cache);
     if (UNEXPECTED(!walk_ok)) {
         zval_ptr_dtor(return_value);
@@ -1046,8 +1089,8 @@ static bool fj_merge_walk_val(const fj_walk_ctx *wctx, yyjson_val *val,
                               zend_long remaining_depth, zval *out)
 {
     return UNEXPECTED(FASTJSON_HAS_UTF8_HANDLING_FLAG(wctx->flags))
-        ? fastjson_yyval_to_zval_sanitize(wctx, val, remaining_depth, out)
-        : fastjson_yyval_to_zval(wctx, val, remaining_depth, out);
+        ? fastjson_yyval_to_zval_sanitize(wctx, val, remaining_depth, NULL, out)
+        : fastjson_yyval_to_zval(wctx, val, remaining_depth, NULL, out);
 }
 
 static bool fastjson_merge_patch_to_zval(const fj_walk_ctx *wctx,
