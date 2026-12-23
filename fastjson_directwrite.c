@@ -1646,7 +1646,14 @@ static bool dw_discard_object(fastjson_dw_ctx *ctx, zval *zv,
     if (remaining_depth <= 0) {
         return dw_depth_exceeded(ctx, zv, false);
     }
-    return dw_discard_object_props(ctx, zv, remaining_depth);
+    /* A lazy-object initializer can drop the last reference to the object. */
+    zend_object *obj = Z_OBJ_P(zv);
+    GC_ADDREF(obj);
+    zval obj_zv;
+    ZVAL_OBJ(&obj_zv, obj);
+    bool ok = dw_discard_object_props(ctx, &obj_zv, remaining_depth);
+    OBJ_RELEASE(obj);
+    return ok;
 }
 
 static bool dw_discard_zval_inner(fastjson_dw_ctx *ctx, zval *zv,
