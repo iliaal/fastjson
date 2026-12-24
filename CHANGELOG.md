@@ -6,82 +6,47 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Performance
+
+- JSON lists of records that repeat the previous record's member names in the same order decode without hashing those names again, in `fastjson_decode()`, `fastjson_file_decode()`, `fastjson_pointer_get()`, and `fastjson_merge_patch()`. Decoding ten nine-field order rows (1,669 bytes) to arrays took 2.83 µs instead of 3.78 µs and 9,192 instead of 12,072 bytes of memory, and 1,000 rows 278.5 µs instead of 343.0 µs (median of 3 processes of 101 runs, PHP 8.6.1, Linux x86-64, Intel Xeon @ 2.10GHz). Lists whose records do not repeat names run 2% to 4% more instructions. Decoded values are unchanged.
+- Short JSON strings (< 8 KiB) without `JSON_HEX_*` flags now write their quotes, optional leading comma, and object-key colon in a single buffer reserve during `fastjson_encode()`, `fastjson_file_encode()`, and `fastjson_pointer_set()` replacement encoding, resuming escaped tails from the first non-clean byte without rescanning. On PHP 8.3+ builds with Zend's native stack-limit checks, array and declared-property DTO loops also emit strings (when `JSON_NUMERIC_CHECK` is unset) and simple scalars (`int`, `bool`, `null`) directly. In `bench/perf_ideas.php` (5 interleaved runs, Intel Xeon Linux x86-64, PHP 8.4.27), `encode JsonSerializable` took 21.31 µs instead of 30.50 µs (-30.1% time), `pretty encode broad` 176.48 µs instead of 219.72 µs (-19.7% time), and `pretty encode deep` 8.42 µs instead of 9.73 µs (-13.5% time); output and error handling are unchanged.
+- On SSE2 builds, JSON string writers copy an eight-byte clean ASCII tail together when 8–15 bytes remain after any full vector copies. Encoding 512 mixed shipment records took 61.90 µs instead of 75.15 µs on Intel Xeon Platinum 8573C Linux x86-64 (PHP 8.4.28); output is unchanged.
+- JSON Pointer paths starting with `/` and containing at most 16 segments and no `~` now split directly into the inline segment buffer for `fastjson_pointer_get()`, `fastjson_pointer_exists()`, and `fastjson_pointer_set()`. Reading a five-segment shipping configuration path took 159.64 ns instead of 256.86 ns on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Escapes, depth checks, and results are unchanged.
+- Compact JSON writes an integer and its preceding comma together when encoding packed PHP lists on PHP 8.3+ builds with Zend's native stack limit checks. This applies to `fastjson_encode()`, `fastjson_file_encode()`, and `fastjson_pointer_set()` replacement values. Encoding a column of 16,384 signed telemetry offsets took 43.32 µs instead of 54.46 µs (AMD EPYC 9V74 Linux x86-64, PHP 8.4.28); output is unchanged.
+- With `JSON_PRETTY_PRINT`, `fastjson_encode()`, `fastjson_file_encode()`, and `fastjson_pointer_set()` replacement values write integer, Boolean, and null PHP array items directly on PHP 8.3+ builds with Zend's native stack-limit checks. Encoding a list of 100,000 integers took 0.78 ms instead of 0.92 ms, and 65,536 flags with occasional nulls 0.30 ms instead of 0.39 ms (median of 301 runs, Linux x86-64, Intel Xeon Processor @ 2.7 GHz, PHP 8.3.6). Output is unchanged.
+- Compact packed lists write null and boolean values directly on PHP 8.3+ builds with Zend native stack-limit checks. Encoding 8,192 availability flags with occasional nulls took 16.33 µs instead of 61.67 µs on Linux x86-64 (PHP 8.4.28). Output is unchanged.
+- Compact JSON encoding writes integers in packed PHP lists directly on PHP 8.3+ builds with Zend's native stack-limit checks. Both `fastjson_encode()` and `fastjson_file_encode()` use the path. Encoding a page of 8,192 integer IDs took 43.17 µs instead of 64.74 µs; output and error handling are unchanged.
+- Compact JSON encoding writes the initial integer, Boolean, or null values directly for non-packed associative PHP arrays with at least 16 entries on builds with Zend's native stack-limit checks. Encoding 8,192 inventory availability flags keyed by SKU took 89.23 µs instead of 165.59 µs on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Output is unchanged.
+- Encode, decode, validate, JSON Pointer, and merge-patch calls do less work per value: clean ASCII is copied 16 bytes at a time with SSE2 or NEON, integers are written without division, short inputs and every `fastjson_validate()` call parse in a stack buffer instead of the Zend heap, and decoded object keys are shared through a per-thread table. Output is unchanged, except that `fastjson_pointer_set()` with the root pointer `""` now reports the first error `fastjson_decode()` would report for invalid input.
+- Decoding long flat arrays that start with numbers avoids per-element sibling offset lookups and stores common numbers directly in the PHP array. Decoded values are unchanged.
+- Flat decoded arrays of at least 16 values can share repeated 4–15-byte strings when their first values select the grouped or alternating string path and no UTF-8 ignore/substitute flag is set. Decoding 8,192 alternating four-byte order statuses took 84.26 µs instead of 116.36 µs and used 352,376 instead of 614,456 bytes of peak PHP memory on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Values are unchanged.
+- Decoding integers outside PHP's native integer range but still within yyjson's signed or unsigned 64-bit number range with `JSON_BIGINT_AS_STRING` reuses the existing decimal writer. Decoding 8,192 unsigned 64-bit shipment IDs took 464.15 µs instead of 819.46 µs (AMD EPYC 9V74 Linux x86-64, PHP 8.4.28). Decimal strings and decoded types are unchanged.
+- The decode walker writes signed integers that fit in a PHP int directly in flat arrays of at least 16 items whose first four values are numbers or whose first four are booleans. Decoding a column of 16,384 negative telemetry offsets with `fastjson_decode()` took 99.5 µs instead of 115.0 µs on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Decoded types and big-integer handling are unchanged.
+- The decode walker writes boolean and null values directly in flat arrays with at least 16 elements when the first four are booleans or the first four are numbers. Decoding 65,536 availability flags with occasional nulls took 0.381 ms instead of 0.468 ms on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Decoded values are unchanged.
+- With `JSON_PRESERVE_ZERO_FRACTION` and default `serialize_precision=-1`, `fastjson_encode()` and `fastjson_file_encode()` write exactly integral doubles below 2^53 in magnitude directly as decimal digits and `.0` (at most `PHP_INT_MAX` in magnitude on 32-bit builds; negative zero keeps its own path). Encoding 8,192 whole-number sensor readings took 69.93 µs instead of 105.53 µs on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Output is unchanged.
+- `fastjson_encode()`, `fastjson_file_encode()`, and `fastjson_pointer_set()` with `JSON_HEX_TAG`, `JSON_HEX_AMP`, `JSON_HEX_APOS`, or `JSON_HEX_QUOT` skip the escape rewrite for strings that hold none of the characters those flags replace. With all four flags, encoding 200 short strings took 3.0 µs instead of 5.6 µs, and 100 three-field objects 6.4 µs instead of 9.0 µs (median of 301 runs of 500 calls, Linux x86-64, Intel Xeon @ 2.30GHz). Output is unchanged.
+- `fastjson_merge_patch()` indexes new members in one hash-table operation and reuses the resolved slot for adjacent duplicates in indexed objects. Applying a patch to an 8,192-key inventory took 874.48 µs instead of 984.99 µs on PHP 8.4.28, AMD EPYC 9V74 Linux x86-64. Member order and values are unchanged.
+- Indexed object merges in `fastjson_merge_patch()` size the result after accounting for replacements and deletions, rather than summing both input sizes. Applying a patch that removed three quarters of 8,192 inventory keys used 3,637,304 instead of 4,210,744 bytes of incremental peak PHP memory on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Output is unchanged.
+- When neither UTF-8 repair flag is set, the decode walker shares equal strings of the sampled length in flat arrays of at least 16 values whose first two strings are identical and 16–128 bytes long. Decoding a grouped column of 8,192 inventory labels used 1,606,096 instead of 2,240,976 bytes of incremental peak PHP memory on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Decoded values are unchanged.
+- With UTF-8 repair disabled, decoding flat arrays of at least 16 values reuses two recent strings when the first four are alternating, equal-width strings of 16–128 bytes. Decoding 8,192 alternating dispatch labels with `fastjson_decode()` used 1,794,264 instead of 2,449,464 bytes of incremental peak PHP memory on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Values are unchanged.
+- `fastjson_pointer_set()` writes compact strings that need no escapes together with their separators. A 2,000-order document with `JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE` took 289 µs instead of 334 µs (median of 301 calls, Linux x86-64, Intel Xeon @ 2.30GHz, PHP 8.3.6); default flags took 327 µs instead of 348 µs. Output is unchanged.
+
+### Changed
+
+- Bundled yyjson is now upstream master `a20d571`, with local patches P-002 through P-010 re-applied.
+
 ### Fixed
 
 - On PHP 8.4+, direct calls to `fastjson_decode()`, `fastjson_validate()`, `fastjson_pointer_get()`, `fastjson_pointer_exists()`, and `fastjson_merge_patch()` with two or three arguments no longer read freed memory when converting one argument (a `__toString()` method, or an error handler run for a deprecation or warning) reassigns the variable passed as another argument. Every argument now keeps the value it had at the call, as in a dynamic call.
 - Resetting a lazy proxy from a callback that runs while `fastjson_encode()` walks that proxy's properties no longer reads the released real instance. The stored properties it started with are encoded.
 - A lazy object whose initializer drops the last reference to it is no longer read after it is freed while `fastjson_encode()` scans the values that follow an encode error.
-
-### Performance
-
-- JSON lists of records that repeat the previous record's member names in the same order decode without hashing those names again, in `fastjson_decode()`, `fastjson_file_decode()`, `fastjson_pointer_get()`, and `fastjson_merge_patch()`. Decoding ten nine-field order rows (1,669 bytes) to arrays took 2.83 µs instead of 3.78 µs and 9,192 instead of 12,072 bytes of memory, and 1,000 rows 278.5 µs instead of 343.0 µs (median of 3 processes of 101 runs, PHP 8.6.1, Linux x86-64, Intel Xeon @ 2.10GHz). Lists whose records do not repeat names run 2% to 4% more instructions. Decoded values are unchanged.
-- Short JSON strings (< 8 KiB) without `JSON_HEX_*` flags now write their quotes, optional leading comma, and object-key colon in a single buffer reserve during `fastjson_encode()`, `fastjson_file_encode()`, and `fastjson_pointer_set()` replacement encoding, resuming escaped tails from the first non-clean byte without rescanning. On PHP 8.3+ builds with Zend's native stack-limit checks, array and declared-property DTO loops also emit strings (when `JSON_NUMERIC_CHECK` is unset) and simple scalars (`int`, `bool`, `null`) directly. In `bench/perf_ideas.php` (5 interleaved runs, Intel Xeon Linux x86-64, PHP 8.4.27), `encode JsonSerializable` took 21.31 µs instead of 30.50 µs (-30.1% time), `pretty encode broad` 176.48 µs instead of 219.72 µs (-19.7% time), and `pretty encode deep` 8.42 µs instead of 9.73 µs (-13.5% time); output and error handling are unchanged.
-- On SSE2 builds, JSON string writers copy an eight-byte clean ASCII tail
-  together when 8–15 bytes remain after any full vector copies. Encoding
-  512 mixed shipment records took 61.90 µs instead of 75.15 µs on Intel
-  Xeon Platinum 8573C Linux x86-64 (PHP 8.4.28); output is unchanged.
-- JSON Pointer paths starting with `/` and containing at most 16 segments
-  and no `~` now split directly into the inline segment buffer for
-  `fastjson_pointer_get()`, `fastjson_pointer_exists()`, and
-  `fastjson_pointer_set()`. Reading a five-segment shipping configuration
-  path took 159.64 ns instead of 256.86 ns on AMD EPYC 9V74 Linux x86-64
-  (PHP 8.4.28). Escapes, depth checks, and results are unchanged.
-- Compact JSON writes an integer and its preceding comma together when
-  encoding packed PHP lists on PHP 8.3+ builds with Zend's native stack
-  limit checks. This applies to `fastjson_encode()`, `fastjson_file_encode()`,
-  and `fastjson_pointer_set()` replacement values. Encoding a column of
-  16,384 signed telemetry offsets took 43.32 µs instead of 54.46 µs
-  (AMD EPYC 9V74 Linux x86-64, PHP 8.4.28); output is unchanged.
-- With `JSON_PRETTY_PRINT`, `fastjson_encode()`, `fastjson_file_encode()`, and `fastjson_pointer_set()` replacement values write integer, Boolean, and null PHP array items directly on PHP 8.3+ builds with Zend's native stack-limit checks. Encoding a list of 100,000 integers took 0.78 ms instead of 0.92 ms, and 65,536 flags with occasional nulls 0.30 ms instead of 0.39 ms (median of 301 runs, Linux x86-64, Intel Xeon Processor @ 2.7 GHz, PHP 8.3.6). Output is unchanged.
-- Compact packed lists write null and boolean values directly on PHP 8.3+ builds with Zend native stack-limit checks. Encoding 8,192 availability flags with occasional nulls took 16.33 µs instead of 61.67 µs on Linux x86-64 (PHP 8.4.28). Output is unchanged.
-- Compact JSON encoding writes integers in packed PHP lists directly on PHP 8.3+ builds with Zend's native stack-limit checks. Both `fastjson_encode()` and `fastjson_file_encode()` use the path. Encoding a page of 8,192 integer IDs took 43.17 µs instead of 64.74 µs; output and error handling are unchanged.
-- Compact JSON encoding writes the initial integer, Boolean, or null values
-  directly for non-packed associative PHP arrays with at least 16 entries
-  on builds with Zend's native stack-limit checks. Encoding 8,192 inventory
-  availability flags keyed by SKU took 89.23 µs instead of 165.59 µs on AMD
-  EPYC 9V74 Linux x86-64 (PHP 8.4.28). Output is unchanged.
-- Encode, decode, validate, JSON Pointer, and merge-patch calls do less work per value: clean ASCII is copied 16 bytes at a time with SSE2 or NEON, integers are written without division, short inputs and every `fastjson_validate()` call parse in a stack buffer instead of the Zend heap, and decoded object keys are shared through a per-thread table. Output is unchanged, except that `fastjson_pointer_set()` with the root pointer `""` now reports the first error `fastjson_decode()` would report for invalid input.
-- Decoding long flat arrays that start with numbers avoids per-element sibling offset lookups and stores common numbers directly in the PHP array. Decoded values are unchanged.
-- Flat decoded arrays of at least 16 values can share repeated 4–15-byte strings when their first values select the grouped or alternating string path and no UTF-8 ignore/substitute flag is set. Decoding 8,192 alternating four-byte order statuses took 84.26 µs instead of 116.36 µs and used 352,376 instead of 614,456 bytes of peak PHP memory on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Values are unchanged.
-- Decoding integers outside PHP's native integer range but still within
-  yyjson's signed or unsigned 64-bit number range with
-  `JSON_BIGINT_AS_STRING` reuses the existing decimal writer. Decoding
-  8,192 unsigned 64-bit shipment IDs took 464.15 µs instead of 819.46 µs
-  (AMD EPYC 9V74 Linux x86-64, PHP 8.4.28). Decimal strings and decoded
-  types are unchanged.
-- The decode walker writes signed integers that fit in a PHP int directly in flat arrays of at least 16 items whose first four values are numbers or whose first four are booleans. Decoding a column of 16,384 negative telemetry offsets with `fastjson_decode()` took 99.5 µs instead of 115.0 µs on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Decoded types and big-integer handling are unchanged.
-- The decode walker writes boolean and null values directly in flat arrays with at least 16 elements when the first four are booleans or the first four are numbers. Decoding 65,536 availability flags with occasional nulls took 0.381 ms instead of 0.468 ms on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Decoded values are unchanged.
-- With `JSON_PRESERVE_ZERO_FRACTION` and default `serialize_precision=-1`,
-  `fastjson_encode()` and `fastjson_file_encode()` write exactly integral
-  doubles below 2^53 in magnitude directly as decimal digits and `.0`
-  (at most `PHP_INT_MAX` in magnitude on 32-bit builds; negative zero keeps
-  its own path). Encoding 8,192 whole-number sensor readings took 69.93 µs
-  instead of 105.53 µs on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Output is
-  unchanged.
-- `fastjson_encode()`, `fastjson_file_encode()`, and `fastjson_pointer_set()` with `JSON_HEX_TAG`, `JSON_HEX_AMP`, `JSON_HEX_APOS`, or `JSON_HEX_QUOT` skip the escape rewrite for strings that hold none of the characters those flags replace. With all four flags, encoding 200 short strings took 3.0 µs instead of 5.6 µs, and 100 three-field objects 6.4 µs instead of 9.0 µs (median of 301 runs of 500 calls, Linux x86-64, Intel Xeon @ 2.30GHz). Output is unchanged.
-- `fastjson_merge_patch()` indexes new members in one hash-table operation
-  and reuses the resolved slot for adjacent duplicates in indexed objects.
-  Applying a patch to an 8,192-key inventory took 874.48 µs instead of
-  984.99 µs on PHP 8.4.28, AMD EPYC 9V74 Linux x86-64. Member order and
-  values are unchanged.
-- Indexed object merges in `fastjson_merge_patch()` size the result after accounting for replacements and deletions, rather than summing both input sizes. Applying a patch that removed three quarters of 8,192 inventory keys used 3,637,304 instead of 4,210,744 bytes of incremental peak PHP memory on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Output is unchanged.
-- When neither UTF-8 repair flag is set, the decode walker shares equal strings of the sampled length in flat arrays of at least 16 values whose first two strings are identical and 16–128 bytes long. Decoding a grouped column of 8,192 inventory labels used 1,606,096 instead of 2,240,976 bytes of incremental peak PHP memory on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Decoded values are unchanged.
-- With UTF-8 repair disabled, decoding flat arrays of at least 16 values
-  reuses two recent strings when the first four are alternating, equal-width
-  strings of 16–128 bytes. Decoding 8,192 alternating dispatch labels with
-  `fastjson_decode()` used 1,794,264 instead of 2,449,464 bytes of incremental
-  peak PHP memory on AMD EPYC 9V74 Linux x86-64 (PHP 8.4.28). Values are
-  unchanged.
-- `fastjson_pointer_set()` writes compact strings that need no escapes together with their separators. A 2,000-order document with
-  `JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE` took 289 µs instead of 334 µs (median of 301 calls, Linux x86-64,
-  Intel Xeon @ 2.30GHz, PHP 8.3.6); default flags took 327 µs instead of 348 µs. Output is unchanged.
-
-### Fixed
-
 - Without `JSON_PARTIAL_OUTPUT_ON_ERROR`, `fastjson_encode()`, `fastjson_file_encode()`, and `fastjson_pointer_set()` values report the error `json_encode()` stops at inside a container deeper than `$depth`, such as malformed UTF-8, a resource, recursion, or a non-backed enum, instead of `JSON_ERROR_DEPTH`. A `JsonSerializable` object in that subtree still ends the check with the depth error. A malformed member name stops the check on PHP 8.4.28+, 8.5.13+ and 8.6, and on earlier releases the next error or the depth error replaces it, as `json_encode()` does on each version.
 - Avoid Zend depth-range deprecation warnings when building on PHP 8.7, without changing depth validation or error handling.
 - `fastjson_file_decode()` on a directory now fails with `Failed to read file` instead of reporting the parse error `input length is 0`, so it no longer throws under `JSON_THROW_ON_ERROR`.
 - In object mode, `fastjson_decode()`, `fastjson_file_decode()`, `fastjson_pointer_get()`, and `fastjson_merge_patch()` report `JSON_ERROR_DEPTH`, as `json_decode()` does, when the value under a NUL-prefixed key such as `"\u0000a"` nests deeper than `$depth`, instead of `JSON_ERROR_INVALID_PROPERTY_NAME`.
+- `fastjson_last_error_info()` reports the right line and column when the error follows an accepted invalid UTF-8 lead byte (`JSON_INVALID_UTF8_IGNORE`, `JSON_INVALID_UTF8_SUBSTITUTE`, or a relaxed comment).
+- Truncated input after a lone low surrogate escape now reports `invalid high surrogate in string` (`JSON_ERROR_UTF8`) at the escape, not `unexpected end of data` (`JSON_ERROR_SYNTAX`).
+- With `FASTJSON_DECODE_RELAXED`, an unclosed comment before the first value now reports `unexpected end of data`, as one after a value does, not `unclosed multiline comment`.
 
 ## [0.11.0] - 2026-11-20
 
