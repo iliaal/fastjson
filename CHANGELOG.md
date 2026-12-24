@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-23
+
 ### Performance
 
 - JSON lists of records that repeat the previous record's member names in the same order decode without hashing those names again, in `fastjson_decode()`, `fastjson_file_decode()`, `fastjson_pointer_get()`, and `fastjson_merge_patch()`. Decoding ten nine-field order rows (1,669 bytes) to arrays took 2.83 µs instead of 3.78 µs and 9,192 instead of 12,072 bytes of memory, and 1,000 rows 278.5 µs instead of 343.0 µs (median of 3 processes of 101 runs, PHP 8.6.1, Linux x86-64, Intel Xeon @ 2.10GHz). Lists whose records do not repeat names run 2% to 4% more instructions. Decoded values are unchanged.
@@ -454,7 +456,8 @@ backed by yyjson 0.12.0.
   `JSON_UNESCAPED_LINE_TERMINATORS` is also set. Without
   `JSON_UNESCAPED_UNICODE`, both extensions escape them.
 
-[Unreleased]: https://github.com/iliaal/fastjson/compare/0.11.0...HEAD
+[Unreleased]: https://github.com/iliaal/fastjson/compare/0.12.0...HEAD
+[0.12.0]: https://github.com/iliaal/fastjson/releases/tag/0.12.0
 [0.11.0]: https://github.com/iliaal/fastjson/releases/tag/0.11.0
 [0.10.2]: https://github.com/iliaal/fastjson/releases/tag/0.10.2
 [0.10.1]: https://github.com/iliaal/fastjson/releases/tag/0.10.1
