@@ -2,7 +2,7 @@
 
 The bundled yyjson sources at `vendor/yyjson/yyjson.{c,h}` are an
 upstream master snapshot, commit
-`be9bd74bb3c96e00006c2075c330a6b8b90123dc`, with nine local modifications
+`a20d571a4f209db1be4d6028774cf29ab57d9e34`, with nine local modifications
 (P-002 through P-010) documented below. The snapshot is newer than tag
 0.13.0 but is not a release: `YYJSON_VERSION_STRING` still reads `0.13.0`.
 `vendor/yyjson/VERSION` and `.upstream/yyjson.yml` record the commit. The
@@ -15,6 +15,61 @@ source (a release tag or a commit archive, from `VERSION`), checks its
 archive digest, applies the series in order, and compares the result
 byte-for-byte with the vendored sources. Run it after any patch or vendor
 update. The prose below records rationale and upgrade caveats.
+
+## Upstream sync: master `a20d571` (from `be9bd74`)
+
+All nine patches carried over without conflict. Eight apply to the new
+source unchanged; `0008-validate-without-input-copy.patch` was regenerated
+because upstream changed a context line in `yyjson_read_opts()`. No local
+patch was retired. Removing the series from the vendored sources gives
+upstream's `src/yyjson.{c,h}` byte for byte:
+
+```sh
+tmp=$(mktemp -d) && mkdir -p "$tmp/vendor/yyjson"
+cp vendor/yyjson/yyjson.[ch] "$tmp/vendor/yyjson/"
+for p in $(tac vendor/yyjson/patches/series); do
+  (cd "$tmp" && git apply -R "$OLDPWD/vendor/yyjson/patches/$p")
+done
+base=https://raw.githubusercontent.com/ibireme/yyjson/$(cat vendor/yyjson/VERSION)/src
+for f in yyjson.c yyjson.h; do
+  curl -fsSL "$base/$f" | cmp - "$tmp/vendor/yyjson/$f"
+done
+```
+
+Upstream changes in this range that fastjson's paths reach:
+
+- `yyjson_locate_pos()` advances by the continuation bytes present, not by
+  the width the lead byte announces (3da9923). The old code skipped ASCII,
+  newlines included, after an invalid lead byte, so the line and column of a
+  later error were wrong under `ALLOW_INVALID_UNICODE` or in a relaxed
+  comment. It did not read out of bounds. Covered by
+  `tests/error_pos_invalid_utf8_lead.phpt`.
+- `is_truncated_end()` tests for a high surrogate with `0xFC00` (67f1dbd).
+  Input ending after a lone low surrogate escape now reports
+  `invalid high surrogate in string` at the escape, not
+  `unexpected end of data`.
+- An unclosed comment before the root value reports
+  `UNEXPECTED_END`, not `INVALID_COMMENT` (b7c7a1e), so under
+  `FASTJSON_DECODE_RELAXED` only the message changes. The last two are
+  covered by `tests/error_truncated_surrogate_comment.phpt`.
+- `is_truncated_end()` keeps `MEMORY_ALLOCATION` at the end of input. This
+  is reachable only when the allocator returns NULL, where PHP raises the
+  `memory_limit` fatal error.
+
+Upstream changes fastjson does not call or compiles out: the document
+writers' initial-buffer overflow, which needs a 32-bit `usize` (03b048d,
+44596d4; fastjson calls only `yyjson_write_string_to_buf()` and
+`yyjson_write_number()`), NULL handling in the pool and dynamic allocators,
+`yyjson_mut_obj_add_val()`, `yyjson_ptr_ctx_append()` and
+`yyjson_mut_doc_ptr_setx()`, the incremental reader, the `read_num_hex`
+error position (needs `ALLOW_EXT_NUMBER`), and the bounds checks under
+`YYJSON_DISABLE_UTF8_VALIDATION`.
+
+Verification on x86-64, PHP 8.4, against a build of the be9bd74 tree: 150,000
+generated inputs under 6 decode flag sets (900,000 decode calls, 300,000 of
+them also validated) differed only in the three behaviors above; no input
+changed between accepted and rejected, and decode and validate agreed on every
+pair.
 
 ## Upstream sync: master `be9bd74` (from `2c9c76a`)
 

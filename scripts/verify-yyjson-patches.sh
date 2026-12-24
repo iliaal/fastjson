@@ -7,7 +7,7 @@ readonly SCRIPT_DIR
 readonly PROJECT_DIR="${SCRIPT_DIR%/scripts}"
 readonly PATCH_DIR="${PROJECT_DIR}/vendor/yyjson/patches"
 readonly VERSION_FILE="${PROJECT_DIR}/vendor/yyjson/VERSION"
-readonly ARCHIVE_SHA256="e7ad84ff5f610f729f48c0dade06ddbb77d9186de04ccb33c154f02f309a15fb"
+readonly ARCHIVE_SHA256="f12472985d91fa467fc8303d55d3cbe4834dfbbc112bd75c540b703b982ab6d3"
 readonly EXPECTED_PATCH_COUNT=9
 
 _tmpdir=""

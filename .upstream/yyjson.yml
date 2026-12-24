@@ -2,6 +2,6 @@
 resolver: github-head
 repo: ibireme/yyjson
 branch: master
-pinned: be9bd74bb3c96e00006c2075c330a6b8b90123dc
+pinned: a20d571a4f209db1be4d6028774cf29ab57d9e34
 vendored_at: vendor/yyjson
 note: "Master snapshot after 0.13.0 (header still reports 0.13.0)"
