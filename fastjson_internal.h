@@ -37,8 +37,17 @@ typedef enum {
  * smart-string length is advanced; other statuses leave it unchanged. */
 fj_string_size_status fastjson_write_large_json_string(
     smart_str *buf, const char *s, size_t len, yyjson_write_flag flags);
-bool fastjson_apply_hex_escapes(smart_str *buf, zend_long flags,
-                                size_t start_pos);
+
+/* Source bytes the chunked string writer escapes per step, at most. */
+#define FASTJSON_STRING_CHUNK 2048
+
+/* Append one JSON string of any length with the JSON_HEX_* escapes in
+ * php_flags, under the same status contract. Callers check
+ * fastjson_hex_escape_needed() first, so other strings keep the plain
+ * writers. */
+fj_string_size_status fastjson_write_hex_json_string(
+    smart_str *buf, const char *s, size_t len, yyjson_write_flag flags,
+    zend_long php_flags);
 
 #define FASTJSON_HAS_UTF8_HANDLING_FLAG(flags) \
     (((flags) & (FASTJSON_INVALID_UTF8_IGNORE \

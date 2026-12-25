@@ -62,23 +62,6 @@ static bool fj_splice_stack_ok(fj_splice_ctx *ctx)
     return true;
 }
 
-/* s/len is the source of the string just written at start_pos, before any
- * UTF-8 sanitization. */
-static bool fj_splice_apply_hex_escapes(fj_splice_ctx *ctx, size_t start_pos,
-                                        const char *s, size_t len)
-{
-    if (EXPECTED((ctx->flags & FASTJSON_ENCODE_HEX_MASK) == 0)
-            || !fastjson_hex_escape_needed(s, len, ctx->flags)) {
-        return true;
-    }
-    if (UNEXPECTED(!fastjson_apply_hex_escapes(
-            &ctx->buf, ctx->flags, start_pos))) {
-        ctx->status = FJ_SPLICE_TOO_LARGE;
-        return false;
-    }
-    return true;
-}
-
 static inline void fj_splice_newline_indent(fj_splice_ctx *ctx, int level)
 {
     fastjson_append_newline_indent(&ctx->buf, level);
@@ -117,9 +100,13 @@ static bool fj_splice_write_string(fj_splice_ctx *ctx, const char *s,
                                    size_t len)
 {
     size_t start_pos = ctx->buf.s ? ZSTR_LEN(ctx->buf.s) : 0;
-    if (UNEXPECTED(fastjson_string_wants_sized_writer(&ctx->buf, len))) {
-        fj_string_size_status size_status = fastjson_write_large_json_string(
-            &ctx->buf, s, len, ctx->yflags);
+    bool hex = UNEXPECTED(ctx->hex)
+        && fastjson_hex_escape_needed(s, len, ctx->flags);
+    if (UNEXPECTED(hex || fastjson_string_wants_sized_writer(&ctx->buf, len))) {
+        fj_string_size_status size_status = hex
+            ? fastjson_write_hex_json_string(&ctx->buf, s, len, ctx->yflags,
+                                             ctx->flags)
+            : fastjson_write_large_json_string(&ctx->buf, s, len, ctx->yflags);
         if (size_status == FJ_STRING_SIZE_TOO_LARGE) {
             ctx->status = FJ_SPLICE_TOO_LARGE;
             return false;
@@ -128,7 +115,7 @@ static bool fj_splice_write_string(fj_splice_ctx *ctx, const char *s,
             ctx->status = FJ_SPLICE_INVALID_UTF8;
             return false;
         }
-        return fj_splice_apply_hex_escapes(ctx, start_pos, s, len);
+        return true;
     }
 
     if (UNEXPECTED(len > ZSTR_MAX_LEN - 2)) {
@@ -145,13 +132,10 @@ static bool fj_splice_write_string(fj_splice_ctx *ctx, const char *s,
     if (EXPECTED(pos == len)) {
         cur[len + 1] = '"';
         ZSTR_LEN(ctx->buf.s) = start_pos + len + 2;
-        return fj_splice_apply_hex_escapes(ctx, start_pos, s, len);
+        return true;
     }
 
-    if (!fj_splice_write_escaped_tail(ctx, start_pos, s, len, pos)) {
-        return false;
-    }
-    return fj_splice_apply_hex_escapes(ctx, start_pos, s, len);
+    return fj_splice_write_escaped_tail(ctx, start_pos, s, len, pos);
 }
 
 /* memcpy() for document strings, most of them short: 4 to 16 bytes take two

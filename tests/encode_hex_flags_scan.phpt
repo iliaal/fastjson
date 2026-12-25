@@ -5,7 +5,7 @@ fastjson
 --FILE--
 <?php
 
-/* The JSON_HEX_* rewrite is skipped for strings whose source holds no byte
+/* The JSON_HEX_* writer is skipped for strings whose source holds no byte
  * an active flag rewrites. Put each such byte at every position of strings
  * of 1..48 characters (short tail, one and several 16-byte blocks) made of
  * clean ASCII or led by a non-ASCII byte, and compare values, keys,

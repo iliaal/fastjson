@@ -5,25 +5,19 @@ fastjson
 --FILE--
 <?php
 
-// fastjson_apply_hex_escapes() rewrites the emitted string region
-// backwards, skipping whole escape sequences ('\"' pairs and \uXXXX
-// runs). The small-string path is covered by encode_hex_flags.phpt;
-// this test exercises the same invariant on the large-string paths in
-// fastjson_write_large_json_string() (fused copy, mid-band tail fusion,
-// exact-size preflight), where hex substitution runs over output
-// produced by three different writer strategies.
+// fastjson_write_hex_json_string() writes strings longer than 2 KiB in
+// pieces. The small-string path is covered by encode_hex_flags.phpt; this
+// test covers strings of 120,000 to 262,345 bytes.
 
 $prefix = str_repeat('a', 256 * 1024);
 
-// Mostly-clean ASCII with an escape-heavy tail crosses the mid-band
-// tail-fusion path (prefix_len >= len - len/8).
+// Mostly-clean ASCII with an escape-heavy tail.
 $fused = $prefix . str_repeat('<>&\'\\', 40) . '"';
 
-// Escape-dense from the first byte forces the exact-size preflight.
+// Escape-dense from the first byte outgrows the first reserve.
 $dense = str_repeat('<>&\'"\\', 40000);
 
-// Non-ASCII adjacent to quote/backslash: default escaping emits
-// \uXXXX runs that the backward scan must skip whole.
+// Non-ASCII adjacent to quote/backslash, with and without \uXXXX output.
 $uni = str_repeat("é\\\"", 30000);
 
 $cases = [
