@@ -162,28 +162,18 @@ static inline void dw_emit_newline_indent(fastjson_dw_ctx *ctx, int level)
     fastjson_append_newline_indent(&ctx->buf, level);
 }
 
-/* s/len is the source of the string just written at start_pos, before any
- * UTF-8 sanitization. */
-static bool dw_apply_hex_escapes(fastjson_dw_ctx *ctx,
-                                 size_t start_pos, const char *s, size_t len)
+static zend_always_inline bool dw_needs_hex_writer(const fastjson_dw_ctx *ctx,
+                                                   const char *s, size_t len)
 {
-    if (EXPECTED((ctx->flags & FASTJSON_ENCODE_HEX_MASK) == 0)
-            || !fastjson_hex_escape_needed(s, len, ctx->flags)) {
-        return true;
-    }
-    if (UNEXPECTED(!fastjson_apply_hex_escapes(
-            &ctx->buf, ctx->flags, start_pos))) {
-        return dw_fail_too_large(ctx);
-    }
-    return true;
+    return UNEXPECTED((ctx->flags & FASTJSON_ENCODE_HEX_MASK) != 0)
+        && fastjson_hex_escape_needed(s, len, ctx->flags);
 }
 
 /* Handle UTF-8 sanitization / partial-output substitution / hard error after
  * the string writer rejects s[0..len). ZSTR_LEN(ctx->buf.s) must already be
- * at start_pos. */
+ * back at the string's start. */
 static zend_never_inline bool dw_emit_string_invalid_utf8(
-    fastjson_dw_ctx *ctx, const char *s, size_t len, size_t start_pos,
-    bool is_key)
+    fastjson_dw_ctx *ctx, const char *s, size_t len, bool is_key)
 {
     /* Allocate a sanitized copy only after the writer rejects the input. */
     if (FASTJSON_HAS_UTF8_HANDLING_FLAG(ctx->flags)) {
@@ -191,12 +181,16 @@ static zend_never_inline bool dw_emit_string_invalid_utf8(
         char *sane = fastjson_sanitize_utf8(s, len, ctx->flags,
                                             FJ_SAN_ENCODE, &sane_len);
         fj_string_size_status sane_status = FJ_STRING_SIZE_OK;
-        bool sane_sized = fastjson_string_wants_sized_writer(
+        bool sane_hex = dw_needs_hex_writer(ctx, sane, sane_len);
+        bool sane_sized = sane_hex || fastjson_string_wants_sized_writer(
             &ctx->buf, sane_len);
         char *end;
         if (sane_sized) {
-            sane_status = fastjson_write_large_json_string(
-                &ctx->buf, sane, sane_len, ctx->yflags);
+            sane_status = sane_hex
+                ? fastjson_write_hex_json_string(
+                    &ctx->buf, sane, sane_len, ctx->yflags, ctx->flags)
+                : fastjson_write_large_json_string(
+                    &ctx->buf, sane, sane_len, ctx->yflags);
             end = sane_status == FJ_STRING_SIZE_OK
                 ? ZSTR_VAL(ctx->buf.s) + ZSTR_LEN(ctx->buf.s) : NULL;
         } else if (dw_reserve_string(ctx, sane_len)) {
@@ -212,7 +206,7 @@ static zend_never_inline bool dw_emit_string_invalid_utf8(
             if (!sane_sized) {
                 ZSTR_LEN(ctx->buf.s) = (size_t)(end - ZSTR_VAL(ctx->buf.s));
             }
-            return dw_apply_hex_escapes(ctx, start_pos, s, len);
+            return true;
         }
         if (sane_status == FJ_STRING_SIZE_TOO_LARGE) {
             return dw_fail_too_large(ctx);
@@ -257,10 +251,10 @@ static zend_never_inline bool dw_emit_string_tail(
     *at = saved;
     if (EXPECTED(end != NULL)) {
         ZSTR_LEN(ctx->buf.s) = (size_t)(end - ZSTR_VAL(ctx->buf.s));
-        return dw_apply_hex_escapes(ctx, start_pos, s, len);
+        return true;
     }
     ZSTR_LEN(ctx->buf.s) = start_pos;
-    return dw_emit_string_invalid_utf8(ctx, s, len, start_pos, is_key);
+    return dw_emit_string_invalid_utf8(ctx, s, len, is_key);
 }
 
 /* Partial output substitutes an empty string for invalid keys, null for values. */
@@ -268,16 +262,19 @@ static bool dw_emit_string_ex(fastjson_dw_ctx *ctx, const char *s, size_t len,
                               bool is_key)
 {
     size_t start_pos = ctx->buf.s ? ZSTR_LEN(ctx->buf.s) : 0;
-    if (UNEXPECTED(fastjson_string_wants_sized_writer(&ctx->buf, len))) {
-        fj_string_size_status status = fastjson_write_large_json_string(
-            &ctx->buf, s, len, ctx->yflags);
+    bool hex = dw_needs_hex_writer(ctx, s, len);
+    if (UNEXPECTED(hex || fastjson_string_wants_sized_writer(&ctx->buf, len))) {
+        fj_string_size_status status = hex
+            ? fastjson_write_hex_json_string(&ctx->buf, s, len, ctx->yflags,
+                                             ctx->flags)
+            : fastjson_write_large_json_string(&ctx->buf, s, len, ctx->yflags);
         if (status == FJ_STRING_SIZE_OK) {
-            return dw_apply_hex_escapes(ctx, start_pos, s, len);
+            return true;
         }
         if (status == FJ_STRING_SIZE_TOO_LARGE) {
             return dw_fail_too_large(ctx);
         }
-        return dw_emit_string_invalid_utf8(ctx, s, len, start_pos, is_key);
+        return dw_emit_string_invalid_utf8(ctx, s, len, is_key);
     }
     if (UNEXPECTED(len > ZSTR_MAX_LEN - 2) || !dw_reserve(ctx, len + 2)) {
         if (len > ZSTR_MAX_LEN - 2) {
@@ -292,7 +289,7 @@ static bool dw_emit_string_ex(fastjson_dw_ctx *ctx, const char *s, size_t len,
     if (EXPECTED(pos == len)) {
         cur[len + 1] = '"';
         ZSTR_LEN(ctx->buf.s) = start_pos + len + 2;
-        return dw_apply_hex_escapes(ctx, start_pos, s, len);
+        return true;
     }
     return dw_emit_string_tail(ctx, s, len, pos, start_pos, is_key);
 }

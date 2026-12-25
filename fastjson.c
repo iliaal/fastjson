@@ -35,10 +35,12 @@ zend_class_entry *fastjson_json_serializable_ce = NULL;
 zend_string *fastjson_jsonserialize_str = NULL;
 
 /* Bit 0: always needs JSON escaping (0x00..0x1F, '"', '\\', 0x80..0xFF).
- * Bit 1: '/' (needs escaping when YYJSON_WRITE_ESCAPE_SLASHES is set). */
+ * Bit 1: '/' (needs escaping when YYJSON_WRITE_ESCAPE_SLASHES is set).
+ * Bits 2 to 5: '<' and '>', '&', '\'', '"', which JSON_HEX_TAG, JSON_HEX_AMP,
+ * JSON_HEX_APOS, and JSON_HEX_QUOT (flag bits 0 to 3) write as \u00XX. */
 const uint8_t fastjson_str_esc_tbl[256] = {
     1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1, 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
-    0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,2, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,33,0,0,0,8,16,0,0,0,0,0,0,0,2, 0,0,0,0,0,0,0,0,0,0,0,0,4,0,4,0,
     0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,
     0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
     1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1, 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
@@ -600,16 +602,89 @@ static size_t fastjson_json_chunk_len(const char *s, size_t len,
     return n;
 }
 
-/* Each chunk is written in place: yyjson's opening quote lands on the
+/* yyjson_write_string_to_buf() with JSON_HEX_* escapes: same buffer size,
+ * return value, and NULL on malformed UTF-8. The other php_flags bits match no
+ * table bit. Non-ASCII runs go to yyjson; an ASCII byte never splits a
+ * sequence. */
+static char *fastjson_write_hex_string_to_buf(char *cur, const char *s,
+                                              size_t len,
+                                              yyjson_write_flag flags,
+                                              zend_long php_flags)
+{
+    uint8_t mask = (uint8_t)(1u | ((unsigned int)php_flags << 2)
+        | ((flags & YYJSON_WRITE_ESCAPE_SLASHES) ? 2u : 0u));
+    const char *end = s + len;
+    *cur++ = '"';
+    while (s < end) {
+        unsigned char c = (unsigned char)*s;
+        uint8_t bits = fastjson_str_esc_tbl[c] & mask;
+        if (EXPECTED(bits == 0)) {
+            *cur++ = (char)c;
+            s++;
+            continue;
+        }
+        if (c >= 0x80) {
+            const char *run = s++;
+            while (s < end && (unsigned char)*s >= 0x80) {
+                s++;
+            }
+            /* yyjson's quotes land on the last byte written and past the run. */
+            char *at = cur - 1;
+            char saved = *at;
+            cur = yyjson_write_string_to_buf(at, run, (size_t)(s - run), flags);
+            *at = saved;
+            if (UNEXPECTED(cur == NULL)) {
+                return NULL;
+            }
+            cur--;
+            continue;
+        }
+        s++;
+        /* ext/json writes uppercase digits here and lowercase ones elsewhere. */
+        if (bits & (FASTJSON_ENCODE_HEX_MASK << 2)) {
+            memcpy(cur, "\\u00", 4);
+            cur[4] = (char)('0' + (c >> 4));
+            cur[5] = "0123456789ABCDEF"[c & 15];
+            cur += 6;
+            continue;
+        }
+        char e;
+        switch (c) {
+        case '\b': e = 'b'; break;
+        case '\t': e = 't'; break;
+        case '\n': e = 'n'; break;
+        case '\f': e = 'f'; break;
+        case '\r': e = 'r'; break;
+        default:
+            if (c < 0x20) {
+                memcpy(cur, "\\u00", 4);
+                cur[4] = (char)('0' + (c >> 4));
+                cur[5] = "0123456789abcdef"[c & 15];
+                cur += 6;
+                continue;
+            }
+            e = (char)c;
+            break;
+        }
+        *cur++ = '\\';
+        *cur++ = e;
+    }
+    *cur++ = '"';
+    return cur;
+}
+
+/* Each chunk is written in place: the writer's opening quote lands on the
  * byte before the output end and is restored afterwards, so its body
  * starts over the previous chunk's closing quote. The buffer only needs
  * one chunk's 6x worst case of headroom, grown geometrically so heavy
- * escaping does not realloc once per chunk. */
+ * escaping does not realloc once per chunk. Pass 0 as php_flags unless
+ * JSON_HEX_* escapes apply. */
 static fj_string_size_status fastjson_write_json_string_chunked(
-    smart_str *buf, const char *s, size_t len, yyjson_write_flag flags)
+    smart_str *buf, const char *s, size_t len, yyjson_write_flag flags,
+    zend_long php_flags)
 {
     size_t current = buf->s ? ZSTR_LEN(buf->s) : 0;
-    enum { CHUNK = 2048 };
+    enum { CHUNK = FASTJSON_STRING_CHUNK };
     if (UNEXPECTED(current > ZSTR_MAX_LEN - 2
             || len > ZSTR_MAX_LEN - current - 2)) {
         return FJ_STRING_SIZE_TOO_LARGE;
@@ -651,7 +726,9 @@ static fj_string_size_status fastjson_write_json_string_chunked(
         }
         char *at = ZSTR_VAL(buf->s) + out - 1;
         char saved = *at;
-        char *end = yyjson_write_string_to_buf(at, s + pos, n, flags);
+        char *end = php_flags & FASTJSON_ENCODE_HEX_MASK
+            ? fastjson_write_hex_string_to_buf(at, s + pos, n, flags, php_flags)
+            : yyjson_write_string_to_buf(at, s + pos, n, flags);
         *at = saved;
         if (UNEXPECTED(end == NULL || end - at < 2)) {
             ZSTR_LEN(buf->s) = current;
@@ -825,7 +902,7 @@ fj_string_size_status fastjson_write_large_json_string(
             ZSTR_LEN(buf->s) = (size_t)(end - ZSTR_VAL(buf->s));
             return FJ_STRING_SIZE_OK;
         }
-        return fastjson_write_json_string_chunked(buf, s, len, flags);
+        return fastjson_write_json_string_chunked(buf, s, len, flags, 0);
     }
 
     /* Fuse SIMD validation and copying for >= 8 MiB strings. On escape/non-ASCII
@@ -866,154 +943,26 @@ fj_string_size_status fastjson_write_large_json_string(
     return FJ_STRING_SIZE_OK;
 }
 
-bool fastjson_apply_hex_escapes(smart_str *buf, zend_long flags,
-                                size_t start_pos)
+fj_string_size_status fastjson_write_hex_json_string(
+    smart_str *buf, const char *s, size_t len, yyjson_write_flag flags,
+    zend_long php_flags)
 {
-    bool tag = flags & FASTJSON_ENCODE_HEX_TAG;
-    bool amp = flags & FASTJSON_ENCODE_HEX_AMP;
-    bool apos = flags & FASTJSON_ENCODE_HEX_APOS;
-    bool quot = flags & FASTJSON_ENCODE_HEX_QUOT;
-    size_t orig_len = ZSTR_LEN(buf->s) - start_pos;
-
-    if (orig_len == 0) {
-        return true;
+    if (len > FASTJSON_STRING_CHUNK) {
+        return fastjson_write_json_string_chunked(buf, s, len, flags,
+                                                  php_flags);
     }
-
-    const char *src = ZSTR_VAL(buf->s) + start_pos;
-    size_t growth = 0;
-    size_t i = 0;
-#if defined(__SSE2__)
-    const __m128i v_bsl = _mm_set1_epi8('\\');
-    const __m128i v_lt = _mm_set1_epi8('<');
-    const __m128i v_gt = _mm_set1_epi8('>');
-    const __m128i v_amp = _mm_set1_epi8('&');
-    const __m128i v_apos = _mm_set1_epi8('\'');
-    size_t scalar_stride = 16;
-#elif defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
-    const uint8x16_t v_bsl = vdupq_n_u8('\\');
-    const uint8x16_t v_lt = vdupq_n_u8('<');
-    const uint8x16_t v_gt = vdupq_n_u8('>');
-    const uint8x16_t v_amp = vdupq_n_u8('&');
-    const uint8x16_t v_apos = vdupq_n_u8('\'');
-    size_t scalar_stride = 16;
-#endif
-    while (i < orig_len) {
-#if defined(__SSE2__)
-        size_t simd_start = i;
-        while (i + 16 <= orig_len) {
-            __m128i v = _mm_loadu_si128((const __m128i *)(src + i));
-            __m128i hit = _mm_cmpeq_epi8(v, v_bsl);
-            hit = _mm_or_si128(hit, _mm_cmpeq_epi8(v, v_lt));
-            hit = _mm_or_si128(hit, _mm_cmpeq_epi8(v, v_gt));
-            hit = _mm_or_si128(hit, _mm_cmpeq_epi8(v, v_amp));
-            hit = _mm_or_si128(hit, _mm_cmpeq_epi8(v, v_apos));
-            if (_mm_movemask_epi8(hit) != 0) {
-                break;
-            }
-            i += 16;
-        }
-        if (i >= orig_len) break;
-        if (i > simd_start) {
-            scalar_stride = 16;
-        }
-        size_t rem = orig_len - i;
-        size_t block_end = i + (rem < scalar_stride ? rem : scalar_stride);
-        if (scalar_stride < 256) {
-            scalar_stride <<= 1;
-        }
-#elif defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
-        size_t simd_start = i;
-        while (i + 16 <= orig_len) {
-            uint8x16_t v = vld1q_u8((const uint8_t *)(src + i));
-            uint8x16_t hit = vceqq_u8(v, v_bsl);
-            hit = vorrq_u8(hit, vceqq_u8(v, v_lt));
-            hit = vorrq_u8(hit, vceqq_u8(v, v_gt));
-            hit = vorrq_u8(hit, vceqq_u8(v, v_amp));
-            hit = vorrq_u8(hit, vceqq_u8(v, v_apos));
-            if (vmaxvq_u8(hit) != 0) {
-                break;
-            }
-            i += 16;
-        }
-        if (i >= orig_len) break;
-        if (i > simd_start) {
-            scalar_stride = 16;
-        }
-        size_t rem = orig_len - i;
-        size_t block_end = i + (rem < scalar_stride ? rem : scalar_stride);
-        if (scalar_stride < 256) {
-            scalar_stride <<= 1;
-        }
-#else
-        size_t block_end = orig_len;
-#endif
-        for (; i < block_end; i++) {
-            unsigned char c = (unsigned char)src[i];
-            if (c == '\\' && i + 1 < orig_len) {
-                unsigned char next = (unsigned char)src[i + 1];
-                if (quot && next == '"') {
-                    if (UNEXPECTED(growth > ZSTR_MAX_LEN - 4)) {
-                        return false;
-                    }
-                    growth += 4;
-                    i++;
-                    continue;
-                }
-                i += next == 'u' && i + 5 < orig_len ? 5 : 1;
-                continue;
-            }
-            if ((tag && (c == '<' || c == '>'))
-                    || (amp && c == '&') || (apos && c == '\'')) {
-                if (UNEXPECTED(growth > ZSTR_MAX_LEN - 5)) {
-                    return false;
-                }
-                growth += 5;
-            }
-        }
+    size_t current = buf->s ? ZSTR_LEN(buf->s) : 0;
+    if (UNEXPECTED(len * 6 + 2 > ZSTR_MAX_LEN - current)) {
+        return FJ_STRING_SIZE_TOO_LARGE;
     }
-    if (growth == 0) {
-        return true;
+    smart_str_alloc(buf, len * 6 + 2, 0);
+    char *end = fastjson_write_hex_string_to_buf(
+        ZSTR_VAL(buf->s) + current, s, len, flags, php_flags);
+    if (UNEXPECTED(end == NULL)) {
+        return FJ_STRING_SIZE_INVALID_UTF8;
     }
-    if (UNEXPECTED(growth > ZSTR_MAX_LEN - start_pos - orig_len)) {
-        return false;
-    }
-
-    smart_str_alloc(buf, growth, 0);
-    char *bytes = ZSTR_VAL(buf->s);
-    size_t read = start_pos + orig_len;
-    size_t write = read + growth;
-
-    /* Rewrite backwards so expanding a byte cannot overwrite unread input. */
-    while (read > start_pos) {
-        size_t pos = --read;
-        unsigned char c = (unsigned char)bytes[pos];
-        const char *replacement = NULL;
-
-        if (quot && c == '"' && pos > start_pos
-                && pos + 1 < start_pos + orig_len
-                && bytes[pos - 1] == '\\') {
-            replacement = "\\u0022";
-            read--;
-        } else if (tag && c == '<') {
-            replacement = "\\u003C";
-        } else if (tag && c == '>') {
-            replacement = "\\u003E";
-        } else if (amp && c == '&') {
-            replacement = "\\u0026";
-        } else if (apos && c == '\'') {
-            replacement = "\\u0027";
-        }
-
-        if (replacement != NULL) {
-            write -= 6;
-            memcpy(bytes + write, replacement, 6);
-        } else {
-            bytes[--write] = (char)c;
-        }
-    }
-    ZEND_ASSERT(write == start_pos);
-    ZSTR_LEN(buf->s) = start_pos + orig_len + growth;
-    return true;
+    ZSTR_LEN(buf->s) = (size_t)(end - ZSTR_VAL(buf->s));
+    return FJ_STRING_SIZE_OK;
 }
 
 bool fastjson_input_has_inf_nan_literal(const char *s, size_t len,
