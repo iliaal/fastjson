@@ -25,7 +25,7 @@
  *    scalar at depth 1 is allowed; a container needs depth >= 2.
  *  - like is NULL or a finished value from the same position in an earlier
  *    sibling. It is owned by the partly built result, only read here, and
- *    only predicts keys: a wrong guess costs one key comparison.
+ *    predicts keys and string values: a wrong guess costs a comparison.
  */
 
 static zend_always_inline bool FJ_WALK_STR_NAME(yyjson_val *val,
@@ -76,6 +76,18 @@ static zend_always_inline bool FJ_WALK_LEAF_NAME(const fj_walk_ctx *wctx,
         fj_num_to_zval(val, wctx->flags, out);
         return true;
     case YYJSON_TYPE_STR:
+#if !FJ_WALK_SANITIZE
+        /* Matching siblings are already retained by the output. Reuse a
+         * medium-sized string only after checking its length and all bytes. */
+        if (like != NULL && Z_TYPE_P(like) == IS_STRING && wctx->share != NULL) {
+            size_t len = yyjson_get_len(val);
+            if (len >= 4 && len <= 128 && len == Z_STRLEN_P(like)
+                    && memcmp(Z_STRVAL_P(like), yyjson_get_str(val), len) == 0) {
+                ZVAL_STR_COPY(out, Z_STR_P(like));
+                return true;
+            }
+        }
+#endif
         return FJ_WALK_STR_NAME(val, wctx->flags, out);
     case YYJSON_TYPE_RAW:
         fj_raw_to_zval(val, out);
