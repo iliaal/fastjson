@@ -233,6 +233,17 @@ static zend_never_inline bool dw_emit_string_tail(
     size_t start_pos, bool is_key)
 {
     size_t tail_len = len - pos;
+    if (UNEXPECTED(fastjson_hex_tail_needed(s + pos, tail_len, ctx->flags))) {
+        fj_string_size_status status = fastjson_write_hex_json_string_tail(
+            &ctx->buf, s, len, pos, start_pos, ctx->yflags, ctx->flags);
+        if (status == FJ_STRING_SIZE_OK) {
+            return true;
+        }
+        if (status == FJ_STRING_SIZE_TOO_LARGE) {
+            return dw_fail_too_large(ctx);
+        }
+        return dw_emit_string_invalid_utf8(ctx, s, len, is_key);
+    }
     if (UNEXPECTED(tail_len > (ZSTR_MAX_LEN - 2 - pos) / 6)) {
         ZSTR_LEN(ctx->buf.s) = start_pos;
         return dw_fail_too_large(ctx);
@@ -262,9 +273,8 @@ static bool dw_emit_string_ex(fastjson_dw_ctx *ctx, const char *s, size_t len,
                               bool is_key)
 {
     size_t start_pos = ctx->buf.s ? ZSTR_LEN(ctx->buf.s) : 0;
-    bool hex = dw_needs_hex_writer(ctx, s, len);
-    if (UNEXPECTED(hex || fastjson_string_wants_sized_writer(&ctx->buf, len))) {
-        fj_string_size_status status = hex
+    if (UNEXPECTED(fastjson_string_wants_sized_writer(&ctx->buf, len))) {
+        fj_string_size_status status = dw_needs_hex_writer(ctx, s, len)
             ? fastjson_write_hex_json_string(&ctx->buf, s, len, ctx->yflags,
                                              ctx->flags)
             : fastjson_write_large_json_string(&ctx->buf, s, len, ctx->yflags);
@@ -284,8 +294,8 @@ static bool dw_emit_string_ex(fastjson_dw_ctx *ctx, const char *s, size_t len,
     }
     char *cur = ZSTR_VAL(ctx->buf.s) + start_pos;
     cur[0] = '"';
-    bool escape_slashes = (ctx->yflags & YYJSON_WRITE_ESCAPE_SLASHES) != 0;
-    size_t pos = fastjson_copy_clean_ascii(cur + 1, s, len, escape_slashes);
+    size_t pos = fastjson_copy_unescaped(cur + 1, s, len, ctx->yflags,
+                                         ctx->flags);
     if (EXPECTED(pos == len)) {
         cur[len + 1] = '"';
         ZSTR_LEN(ctx->buf.s) = start_pos + len + 2;
@@ -295,15 +305,14 @@ static bool dw_emit_string_ex(fastjson_dw_ctx *ctx, const char *s, size_t len,
 }
 
 /* Emit a string with optional leading ',' and trailing ':' (or ': ' when
- * pretty_print is active). Short clean ASCII strings without JSON_HEX_* write
- * delimiters and bytes in one reserve; escapes resume from pos via
+ * pretty_print is active). Short clean ASCII strings write delimiters and
+ * bytes in one reserve; escapes resume from pos via
  * dw_emit_string_tail() without rescanning the clean prefix. */
 static zend_always_inline bool dw_emit_string_wrapped(
     fastjson_dw_ctx *ctx, const char *s, size_t len,
     bool leading_comma, bool is_key)
 {
-    if (EXPECTED(len < FASTJSON_EXACT_STRING_THRESHOLD
-            && (ctx->flags & FASTJSON_ENCODE_HEX_MASK) == 0)) {
+    if (EXPECTED(len < FASTJSON_EXACT_STRING_THRESHOLD)) {
         size_t extra = (leading_comma ? 1u : 0u) + 2u
             + (is_key ? (ctx->pretty_print ? 2u : 1u) : 0u);
         size_t orig_pos = ZSTR_LEN(ctx->buf.s);
@@ -316,8 +325,8 @@ static zend_always_inline bool dw_emit_string_wrapped(
             }
             size_t str_start = (size_t)(out - base);
             *out++ = '"';
-            bool escape_slashes = (ctx->yflags & YYJSON_WRITE_ESCAPE_SLASHES) != 0;
-            size_t pos = fastjson_copy_clean_ascii(out, s, len, escape_slashes);
+            size_t pos = fastjson_copy_unescaped(out, s, len, ctx->yflags,
+                                                 ctx->flags);
             if (EXPECTED(pos == len)) {
                 out += len;
                 *out++ = '"';

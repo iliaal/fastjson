@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Performance
 
 - `fastjson_encode()`, `fastjson_file_encode()`, and `fastjson_pointer_set()` apply `JSON_HEX_*` escapes while writing a string that needs them, instead of rewriting it afterwards. With all four flags, encoding 1,000 four-field rows with an apostrophe and HTML took 182 µs instead of 449 µs, 1,000 short links 67 µs instead of 321 µs, and a 1 MiB HTML string 1.43 ms instead of 7.46 ms, with a 7% higher memory peak for that string (fastest of 5 process medians, PHP 8.3.6, Linux x86-64, Intel Xeon @ 2.10GHz). Output is unchanged.
+- With `JSON_HEX_*` flags, `fastjson_encode()`, `fastjson_file_encode()`, and `fastjson_pointer_set()` check a string under 8 KiB for bytes to escape while copying it, instead of scanning it first. With all four flags, encoding 1,000 five-field rows without such bytes took 86.3 µs instead of 146.6 µs, a list of 1,000 SKUs 8.2 µs instead of 18.0 µs, and setting one member of a document with those rows 164 µs instead of 222 µs (fastest of 5 process medians, PHP 8.3.6, Linux x86-64, Intel Xeon @ 2.10GHz). Output is unchanged.
 
 ## [0.12.0] - 2026-12-23
 
