@@ -611,18 +611,24 @@ static char *fastjson_write_hex_string_to_buf(char *cur, const char *s,
                                               yyjson_write_flag flags,
                                               zend_long php_flags)
 {
-    uint8_t mask = (uint8_t)(1u | ((unsigned int)php_flags << 2)
-        | ((flags & YYJSON_WRITE_ESCAPE_SLASHES) ? 2u : 0u));
+    uint8_t mask = fastjson_esc_mask(flags, php_flags);
     const char *end = s + len;
     *cur++ = '"';
-    while (s < end) {
+    for (;;) {
+        size_t left = (size_t)(end - s);
+        size_t n = 0;
+        while (n < left
+                && !(fastjson_str_esc_tbl[(unsigned char)s[n]] & mask)) {
+            cur[n] = s[n];
+            n++;
+        }
+        cur += n;
+        if (n == left) {
+            break;
+        }
+        s += n;
         unsigned char c = (unsigned char)*s;
         uint8_t bits = fastjson_str_esc_tbl[c] & mask;
-        if (EXPECTED(bits == 0)) {
-            *cur++ = (char)c;
-            s++;
-            continue;
-        }
         if (c >= 0x80) {
             const char *run = s++;
             while (s < end && (unsigned char)*s >= 0x80) {
@@ -943,6 +949,19 @@ fj_string_size_status fastjson_write_large_json_string(
     return FJ_STRING_SIZE_OK;
 }
 
+size_t fastjson_copy_clean_ascii_hex(char *dst, const char *s, size_t len,
+                                     bool escape_slashes, zend_long php_flags)
+{
+    /* A string that opens with a byte php_flags rewrites, as markup opens
+     * with '<', has nothing to copy. */
+    if (len != 0 && (fastjson_str_esc_tbl[(unsigned char)s[0]]
+            & ((unsigned int)php_flags << 2))) {
+        return 0;
+    }
+    return fastjson_copy_clean_ascii_ex(dst, s, len, escape_slashes, true,
+                                        php_flags);
+}
+
 fj_string_size_status fastjson_write_hex_json_string(
     smart_str *buf, const char *s, size_t len, yyjson_write_flag flags,
     zend_long php_flags)
@@ -962,6 +981,25 @@ fj_string_size_status fastjson_write_hex_json_string(
         return FJ_STRING_SIZE_INVALID_UTF8;
     }
     ZSTR_LEN(buf->s) = (size_t)(end - ZSTR_VAL(buf->s));
+    return FJ_STRING_SIZE_OK;
+}
+
+fj_string_size_status fastjson_write_hex_json_string_tail(
+    smart_str *buf, const char *s, size_t len, size_t pos, size_t start_pos,
+    yyjson_write_flag flags, zend_long php_flags)
+{
+    /* The writer's opening quote lands on the last byte already written, which
+     * a reallocation may drop, so put it back afterwards. */
+    size_t at = start_pos + pos;
+    char saved = ZSTR_VAL(buf->s)[at];
+    ZSTR_LEN(buf->s) = at;
+    fj_string_size_status status = fastjson_write_hex_json_string(
+        buf, s + pos, len - pos, flags, php_flags);
+    if (UNEXPECTED(status != FJ_STRING_SIZE_OK)) {
+        ZSTR_LEN(buf->s) = start_pos;
+        return status;
+    }
+    ZSTR_VAL(buf->s)[at] = saved;
     return FJ_STRING_SIZE_OK;
 }
 

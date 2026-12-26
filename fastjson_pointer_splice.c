@@ -67,12 +67,27 @@ static inline void fj_splice_newline_indent(fj_splice_ctx *ctx, int level)
     fastjson_append_newline_indent(&ctx->buf, level);
 }
 
+static bool fj_splice_string_status(fj_splice_ctx *ctx,
+                                    fj_string_size_status status)
+{
+    if (UNEXPECTED(status != FJ_STRING_SIZE_OK)) {
+        ctx->status = status == FJ_STRING_SIZE_TOO_LARGE
+            ? FJ_SPLICE_TOO_LARGE : FJ_SPLICE_INVALID_UTF8;
+        return false;
+    }
+    return true;
+}
+
 /* Finish a string whose opening quote and first pos bytes, which need no
  * escapes, are already in the buffer at start_pos. */
 static bool fj_splice_write_escaped_tail(fj_splice_ctx *ctx, size_t start_pos,
                                          const char *s, size_t len, size_t pos)
 {
     size_t tail_len = len - pos;
+    if (UNEXPECTED(fastjson_hex_tail_needed(s + pos, tail_len, ctx->flags))) {
+        return fj_splice_string_status(ctx, fastjson_write_hex_json_string_tail(
+            &ctx->buf, s, len, pos, start_pos, ctx->yflags, ctx->flags));
+    }
     if (UNEXPECTED(tail_len > (ZSTR_MAX_LEN - 2 - pos) / 6)) {
         ctx->status = FJ_SPLICE_TOO_LARGE;
         return false;
@@ -100,22 +115,12 @@ static bool fj_splice_write_string(fj_splice_ctx *ctx, const char *s,
                                    size_t len)
 {
     size_t start_pos = ctx->buf.s ? ZSTR_LEN(ctx->buf.s) : 0;
-    bool hex = UNEXPECTED(ctx->hex)
-        && fastjson_hex_escape_needed(s, len, ctx->flags);
-    if (UNEXPECTED(hex || fastjson_string_wants_sized_writer(&ctx->buf, len))) {
-        fj_string_size_status size_status = hex
+    if (UNEXPECTED(fastjson_string_wants_sized_writer(&ctx->buf, len))) {
+        bool hex = ctx->hex && fastjson_hex_escape_needed(s, len, ctx->flags);
+        return fj_splice_string_status(ctx, hex
             ? fastjson_write_hex_json_string(&ctx->buf, s, len, ctx->yflags,
                                              ctx->flags)
-            : fastjson_write_large_json_string(&ctx->buf, s, len, ctx->yflags);
-        if (size_status == FJ_STRING_SIZE_TOO_LARGE) {
-            ctx->status = FJ_SPLICE_TOO_LARGE;
-            return false;
-        }
-        if (size_status == FJ_STRING_SIZE_INVALID_UTF8) {
-            ctx->status = FJ_SPLICE_INVALID_UTF8;
-            return false;
-        }
-        return true;
+            : fastjson_write_large_json_string(&ctx->buf, s, len, ctx->yflags));
     }
 
     if (UNEXPECTED(len > ZSTR_MAX_LEN - 2)) {
@@ -127,8 +132,8 @@ static bool fj_splice_write_string(fj_splice_ctx *ctx, const char *s,
     }
     char *cur = ZSTR_VAL(ctx->buf.s) + start_pos;
     cur[0] = '"';
-    bool escape_slashes = (ctx->yflags & YYJSON_WRITE_ESCAPE_SLASHES) != 0;
-    size_t pos = fastjson_copy_clean_ascii(cur + 1, s, len, escape_slashes);
+    size_t pos = fastjson_copy_unescaped(cur + 1, s, len, ctx->yflags,
+                                         ctx->flags);
     if (EXPECTED(pos == len)) {
         cur[len + 1] = '"';
         ZSTR_LEN(ctx->buf.s) = start_pos + len + 2;
@@ -159,8 +164,8 @@ static zend_always_inline void fj_splice_copy(char *dst, const char *src,
 }
 
 /* Write a document string and the separators around it. A string that needs no
- * escapes shares one reserve with them, unless a JSON_HEX_* flag or its length
- * sends it to fj_splice_write_string(). */
+ * escapes shares one reserve with them, unless its length sends it to
+ * fj_splice_write_string(). */
 static zend_always_inline bool fj_splice_write_doc_string(
     fj_splice_ctx *ctx, const yyjson_val *val, bool comma, bool colon)
 {
@@ -170,8 +175,7 @@ static zend_always_inline bool fj_splice_write_doc_string(
      * escapes and clean UTF-8, so it can be copied without another scan. */
     bool copy = ctx->copy_noesc
         && yyjson_get_subtype(FJ_IMUT_VAL(val)) == YYJSON_SUBTYPE_NOESC;
-    if (UNEXPECTED(!copy
-            && (ctx->hex || len >= FASTJSON_EXACT_STRING_THRESHOLD))) {
+    if (UNEXPECTED(!copy && len >= FASTJSON_EXACT_STRING_THRESHOLD)) {
         if (comma) {
             smart_str_appendc(&ctx->buf, ',');
         }
@@ -194,8 +198,8 @@ static zend_always_inline bool fj_splice_write_doc_string(
     if (copy) {
         fj_splice_copy(cur, s, len);
     } else {
-        size_t pos = fastjson_copy_clean_ascii(cur, s, len,
-            (ctx->yflags & YYJSON_WRITE_ESCAPE_SLASHES) != 0);
+        size_t pos = fastjson_copy_unescaped(cur, s, len, ctx->yflags,
+                                             ctx->flags);
         if (UNEXPECTED(pos != len)) {
             if (!fj_splice_write_escaped_tail(ctx,
                     (size_t)(cur - ZSTR_VAL(ctx->buf.s)) - 1, s, len, pos)) {
@@ -1267,19 +1271,23 @@ zend_string *fastjson_imut_pointer_set_write(yyjson_val *root,
 
 bool fastjson_hex_escape_needed(const char *s, size_t len, zend_long flags)
 {
+    size_t i = 0;
+#if defined(__SSE2__) || (defined(__aarch64__) \
+        && (defined(__ARM_NEON) || defined(__ARM_NEON__)))
+    /* An inactive flag compares with 0xFF, a hit the exact check drops. */
     bool tag = (flags & FASTJSON_ENCODE_HEX_TAG) != 0;
     bool amp = (flags & FASTJSON_ENCODE_HEX_AMP) != 0;
     bool apos = (flags & FASTJSON_ENCODE_HEX_APOS) != 0;
     bool quot = (flags & FASTJSON_ENCODE_HEX_QUOT) != 0;
-    size_t i = 0;
+#endif
 #if defined(__SSE2__)
     if (len >= 16) {
-        const __m128i v_lt = _mm_set1_epi8('<');
-        const __m128i v_gt = _mm_set1_epi8('>');
-        const __m128i v_amp = _mm_set1_epi8('&');
-        const __m128i v_apos = _mm_set1_epi8('\'');
-        const __m128i v_quot = _mm_set1_epi8('"');
-        for (; i + 16 <= len; i += 16) {
+        const __m128i v_lt = _mm_set1_epi8(tag ? '<' : '\xff');
+        const __m128i v_gt = _mm_set1_epi8(tag ? '>' : '\xff');
+        const __m128i v_amp = _mm_set1_epi8(amp ? '&' : '\xff');
+        const __m128i v_apos = _mm_set1_epi8(apos ? '\'' : '\xff');
+        const __m128i v_quot = _mm_set1_epi8(quot ? '"' : '\xff');
+        for (;;) {
             __m128i v = _mm_loadu_si128((const __m128i *)(s + i));
             __m128i hit = _mm_cmpeq_epi8(v, v_lt);
             hit = _mm_or_si128(hit, _mm_cmpeq_epi8(v, v_gt));
@@ -1289,16 +1297,21 @@ bool fastjson_hex_escape_needed(const char *s, size_t len, zend_long flags)
             if (UNEXPECTED(_mm_movemask_epi8(hit) != 0)) {
                 break;
             }
+            if (len - i <= 16) {
+                return false;
+            }
+            /* The last block may overlap the one before it. */
+            i = len - i < 32 ? len - 16 : i + 16;
         }
     }
 #elif defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
     if (len >= 16) {
-        const uint8x16_t v_lt = vdupq_n_u8('<');
-        const uint8x16_t v_gt = vdupq_n_u8('>');
-        const uint8x16_t v_amp = vdupq_n_u8('&');
-        const uint8x16_t v_apos = vdupq_n_u8('\'');
-        const uint8x16_t v_quot = vdupq_n_u8('"');
-        for (; i + 16 <= len; i += 16) {
+        const uint8x16_t v_lt = vdupq_n_u8(tag ? '<' : 0xFF);
+        const uint8x16_t v_gt = vdupq_n_u8(tag ? '>' : 0xFF);
+        const uint8x16_t v_amp = vdupq_n_u8(amp ? '&' : 0xFF);
+        const uint8x16_t v_apos = vdupq_n_u8(apos ? '\'' : 0xFF);
+        const uint8x16_t v_quot = vdupq_n_u8(quot ? '"' : 0xFF);
+        for (;;) {
             uint8x16_t v = vld1q_u8((const uint8_t *)(s + i));
             uint8x16_t hit = vceqq_u8(v, v_lt);
             hit = vorrq_u8(hit, vceqq_u8(v, v_gt));
@@ -1308,14 +1321,18 @@ bool fastjson_hex_escape_needed(const char *s, size_t len, zend_long flags)
             if (UNEXPECTED(vmaxvq_u8(hit) != 0)) {
                 break;
             }
+            if (len - i <= 16) {
+                return false;
+            }
+            /* The last block may overlap the one before it. */
+            i = len - i < 32 ? len - 16 : i + 16;
         }
     }
 #endif
-    /* Exact check from the first candidate block (or the short tail). */
+    /* Exact check from the first block with a hit, or of a short string. */
+    unsigned int mask = (unsigned int)(flags & FASTJSON_ENCODE_HEX_MASK) << 2;
     for (; i < len; i++) {
-        unsigned char c = (unsigned char)s[i];
-        if ((tag && (c == '<' || c == '>')) || (amp && c == '&')
-                || (apos && c == '\'') || (quot && c == '"')) {
+        if ((fastjson_str_esc_tbl[(unsigned char)s[i]] & mask) != 0) {
             return true;
         }
     }

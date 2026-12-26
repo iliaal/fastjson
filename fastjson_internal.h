@@ -49,6 +49,13 @@ fj_string_size_status fastjson_write_hex_json_string(
     smart_str *buf, const char *s, size_t len, yyjson_write_flag flags,
     zend_long php_flags);
 
+/* Finish such a string whose opening quote and first pos bytes, which need no
+ * escapes, are already in the buffer at start_pos. Sets the smart-string
+ * length to start_pos on failure. */
+fj_string_size_status fastjson_write_hex_json_string_tail(
+    smart_str *buf, const char *s, size_t len, size_t pos, size_t start_pos,
+    yyjson_write_flag flags, zend_long php_flags);
+
 #define FASTJSON_HAS_UTF8_HANDLING_FLAG(flags) \
     (((flags) & (FASTJSON_INVALID_UTF8_IGNORE \
                  | FASTJSON_INVALID_UTF8_SUBSTITUTE)) != 0)
@@ -187,13 +194,32 @@ zend_string *fastjson_imut_pointer_set_write(yyjson_val *root,
 extern const uint8_t fastjson_str_esc_tbl[256];
 extern const char fastjson_digit_pairs[201];
 
+/* fastjson_str_esc_tbl bits of the bytes the string writers escape. */
+static zend_always_inline uint8_t fastjson_esc_mask(yyjson_write_flag yflags,
+                                                    zend_long php_flags)
+{
+    return (uint8_t)(1u | ((unsigned int)php_flags << 2)
+        | ((yflags & YYJSON_WRITE_ESCAPE_SLASHES) ? 2u : 0u));
+}
+
 /* Copy clean printable ASCII (no control, '"', '\\', >=0x80, or '/' when
  * escape_slashes is set) from s[0..len) into dst[0..len), returning the index
- * of the first byte needing escape (or len if all clean). */
-static zend_always_inline size_t fastjson_copy_clean_ascii(
-    char *dst, const char *s, size_t len, bool escape_slashes)
+ * of the first byte needing escape (or len if all clean). With hex, a constant
+ * at each call, the '<', '>', '&', and '\'' that php_flags escapes also need
+ * one. */
+static zend_always_inline size_t fastjson_copy_clean_ascii_ex(
+    char *dst, const char *s, size_t len, bool escape_slashes, bool hex,
+    zend_long php_flags)
 {
     size_t i = 0;
+#if defined(__SSE2__) || (defined(__aarch64__) \
+        && (defined(__ARM_NEON) || defined(__ARM_NEON__)))
+    /* An inactive flag compares with 0xFF, which stops the copy anyway. */
+    const char c_lt = php_flags & FASTJSON_ENCODE_HEX_TAG ? '<' : '\xff';
+    const char c_gt = php_flags & FASTJSON_ENCODE_HEX_TAG ? '>' : '\xff';
+    const char c_amp = php_flags & FASTJSON_ENCODE_HEX_AMP ? '&' : '\xff';
+    const char c_apos = php_flags & FASTJSON_ENCODE_HEX_APOS ? '\'' : '\xff';
+#endif
 #if defined(__SSE2__)
     if (len >= 16) {
         const __m128i v_min = _mm_set1_epi8(0x20);
@@ -208,6 +234,12 @@ static zend_always_inline size_t fastjson_copy_clean_ascii(
             bad = _mm_or_si128(bad, _mm_cmpeq_epi8(v, v_bsl));
             if (escape_slashes) {
                 bad = _mm_or_si128(bad, _mm_cmpeq_epi8(v, v_fsl));
+            }
+            if (hex) {
+                bad = _mm_or_si128(bad, _mm_cmpeq_epi8(v, _mm_set1_epi8(c_lt)));
+                bad = _mm_or_si128(bad, _mm_cmpeq_epi8(v, _mm_set1_epi8(c_gt)));
+                bad = _mm_or_si128(bad, _mm_cmpeq_epi8(v, _mm_set1_epi8(c_amp)));
+                bad = _mm_or_si128(bad, _mm_cmpeq_epi8(v, _mm_set1_epi8(c_apos)));
             }
             int mask = _mm_movemask_epi8(bad);
             if (UNEXPECTED(mask != 0)) {
@@ -228,6 +260,12 @@ static zend_always_inline size_t fastjson_copy_clean_ascii(
         bad = _mm_or_si128(bad, _mm_cmpeq_epi8(v, _mm_set1_epi8('\\')));
         if (escape_slashes) {
             bad = _mm_or_si128(bad, _mm_cmpeq_epi8(v, _mm_set1_epi8('/')));
+        }
+        if (hex) {
+            bad = _mm_or_si128(bad, _mm_cmpeq_epi8(v, _mm_set1_epi8(c_lt)));
+            bad = _mm_or_si128(bad, _mm_cmpeq_epi8(v, _mm_set1_epi8(c_gt)));
+            bad = _mm_or_si128(bad, _mm_cmpeq_epi8(v, _mm_set1_epi8(c_amp)));
+            bad = _mm_or_si128(bad, _mm_cmpeq_epi8(v, _mm_set1_epi8(c_apos)));
         }
         if (EXPECTED((_mm_movemask_epi8(bad) & 0xff) == 0)) {
             _mm_storel_epi64((__m128i *)(dst + i), v);
@@ -250,6 +288,12 @@ static zend_always_inline size_t fastjson_copy_clean_ascii(
             if (escape_slashes) {
                 bad = vorrq_u8(bad, vceqq_u8(v, v_fsl));
             }
+            if (hex) {
+                bad = vorrq_u8(bad, vceqq_u8(v, vdupq_n_u8((uint8_t)c_lt)));
+                bad = vorrq_u8(bad, vceqq_u8(v, vdupq_n_u8((uint8_t)c_gt)));
+                bad = vorrq_u8(bad, vceqq_u8(v, vdupq_n_u8((uint8_t)c_amp)));
+                bad = vorrq_u8(bad, vceqq_u8(v, vdupq_n_u8((uint8_t)c_apos)));
+            }
             if (UNEXPECTED(vmaxvq_u8(bad) != 0)) {
                 break;
             }
@@ -257,7 +301,8 @@ static zend_always_inline size_t fastjson_copy_clean_ascii(
         }
     }
 #endif
-    uint8_t esc_mask = escape_slashes ? 3u : 1u;
+    uint8_t esc_mask = fastjson_esc_mask(
+        escape_slashes ? YYJSON_WRITE_ESCAPE_SLASHES : 0, hex ? php_flags : 0);
     for (; i < len; i++) {
         unsigned char c = (unsigned char)s[i];
         if (UNEXPECTED((fastjson_str_esc_tbl[c] & esc_mask) != 0)) {
@@ -268,10 +313,44 @@ static zend_always_inline size_t fastjson_copy_clean_ascii(
     return len;
 }
 
+static zend_always_inline size_t fastjson_copy_clean_ascii(
+    char *dst, const char *s, size_t len, bool escape_slashes)
+{
+    return fastjson_copy_clean_ascii_ex(dst, s, len, escape_slashes, false, 0);
+}
+
+/* The same copy for calls with JSON_HEX_* flags, out of line. */
+size_t fastjson_copy_clean_ascii_hex(char *dst, const char *s, size_t len,
+                                     bool escape_slashes, zend_long php_flags);
+
+/* Copy the leading bytes of s that these flags write as they are. */
+static zend_always_inline size_t fastjson_copy_unescaped(
+    char *dst, const char *s, size_t len, yyjson_write_flag yflags,
+    zend_long php_flags)
+{
+    bool escape_slashes = (yflags & YYJSON_WRITE_ESCAPE_SLASHES) != 0;
+    if (UNEXPECTED((php_flags & FASTJSON_ENCODE_HEX_MASK) != 0)) {
+        return fastjson_copy_clean_ascii_hex(dst, s, len, escape_slashes,
+                                             php_flags);
+    }
+    return fastjson_copy_clean_ascii(dst, s, len, escape_slashes);
+}
+
 /* Reports whether the JSON_HEX_* bits in flags would rewrite the encoded form
  * of s: '<' or '>' for TAG, '&' for AMP, '\'' for APOS, '"' for QUOT. The
  * writer emits these bytes, and the \" pair, only for these source bytes. */
 bool fastjson_hex_escape_needed(const char *s, size_t len, zend_long flags);
+
+/* The same report for the len > 0 bytes from s on, where a copy stopped at
+ * s[0]. That byte is often the one to rewrite, which saves the scan. */
+static zend_always_inline bool fastjson_hex_tail_needed(
+    const char *s, size_t len, zend_long flags)
+{
+    return (flags & FASTJSON_ENCODE_HEX_MASK) != 0
+        && ((fastjson_str_esc_tbl[(unsigned char)s[0]]
+                & ((unsigned int)flags << 2)) != 0
+            || fastjson_hex_escape_needed(s, len, flags));
+}
 
 /* Out-of-line decimal writer for uint64_t >= 10000 (defined in fastjson.c). */
 char *fastjson_write_u64_large(char *dst, uint64_t u);
