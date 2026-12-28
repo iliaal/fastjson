@@ -1,0 +1,193 @@
+/*
+ * Harness for tests/encode_escape_tail_bounds.phpt, which puts the shipped
+ * FASTJSON_STRING_REST_SIZE, fj_load_short(), fastjson_write_ascii_escapes()
+ * and fastjson_write_large_json_string() into the LIFTED_* places below. A
+ * small ZSTR_MAX_LEN and static buffers stand in for a buffer near the real
+ * limit, which is too large for a test to allocate.
+ */
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#if defined(__SSE2__)
+# include <emmintrin.h>
+#endif
+
+#define zend_always_inline inline
+#define EXPECTED(x) (x)
+#define UNEXPECTED(x) (x)
+#define zend_ulong_ntz(x) __builtin_ctzll(x)
+typedef unsigned long long zend_ulong;
+typedef uint32_t yyjson_write_flag;
+#define YYJSON_WRITE_ESCAPE_SLASHES 1u
+
+#define ZSTR_MAX_LEN ((size_t)4096)
+#define FASTJSON_EXACT_NONASCII_THRESHOLD (8 * 1024 * 1024)
+typedef struct { size_t len; char val[3 * 4096]; } zend_string;
+typedef struct { zend_string *s; size_t a; } smart_str;
+#define ZSTR_LEN(str) ((str)->len)
+#define ZSTR_VAL(str) ((str)->val)
+typedef enum {
+    FJ_STRING_SIZE_OK, FJ_STRING_SIZE_INVALID_UTF8, FJ_STRING_SIZE_TOO_LARGE
+} fj_string_size_status;
+
+LIFTED_SIZE_MACRO
+
+static int checks, failures;
+
+static void expect(int cond, const char *what, size_t a, size_t b, size_t c)
+{
+    checks++;
+    if (!cond && failures++ < 5) {
+        printf("FAIL: %s (%lu, %lu, %lu)\n", what, (unsigned long)a,
+               (unsigned long)b, (unsigned long)c);
+    }
+}
+
+/* What fastjson_write_large_json_string() calls. Only the prefix-plus-tail
+ * path is driven, so the rest must not be reached. */
+static size_t largest_total;
+
+static void smart_str_alloc(smart_str *buf, size_t add, int persistent)
+{
+    (void)persistent;
+    size_t total = ZSTR_LEN(buf->s) + add;
+    if (total > largest_total) largest_total = total;
+}
+
+static bool fastjson_string_is_copyable_ascii(const char *s, size_t len,
+    yyjson_write_flag flags, size_t *prefix_len)
+{
+    (void)flags;
+    const char *quote = memchr(s, '"', len);
+    *prefix_len = quote ? (size_t)(quote - s) : len;
+    return quote == NULL;
+}
+
+static char *fastjson_write_string_rest(char *cur, const char *s, size_t len,
+                                        yyjson_write_flag flags)
+{
+    (void)s; (void)len; (void)flags;
+    return cur + 1;
+}
+
+static fj_string_size_status fastjson_write_json_string_chunked(
+    smart_str *buf, const char *s, size_t len, yyjson_write_flag flags,
+    long php_flags)
+{
+    (void)buf; (void)s; (void)len; (void)flags; (void)php_flags;
+    expect(0, "chunked writer reached", len, 0, 0);
+    return FJ_STRING_SIZE_OK;
+}
+
+static size_t fastjson_copy_clean_ascii(char *dst, const char *s, size_t len,
+                                        bool escape_slashes)
+{
+    (void)dst; (void)s; (void)escape_slashes;
+    expect(0, "8 MiB writer reached", len, 0, 0);
+    return len;
+}
+
+static fj_string_size_status fastjson_json_string_size_from(const char *s,
+    size_t len, size_t prefix_len, yyjson_write_flag flags, size_t *out_len)
+{
+    (void)s; (void)prefix_len; (void)flags;
+    *out_len = len;
+    return FJ_STRING_SIZE_TOO_LARGE;
+}
+
+static char *yyjson_write_string_to_buf(char *buf, const char *s, size_t len,
+                                        yyjson_write_flag flags)
+{
+    (void)s; (void)len; (void)flags;
+    return buf;
+}
+
+static char *fastjson_continue_string(char *cur, const char *s, size_t len,
+                                      yyjson_write_flag flags)
+{
+    return yyjson_write_string_to_buf(cur - 1, s, len, flags) + 1;
+}
+
+LIFTED_LARGE_WRITER
+
+/* The reserve for a string with a clean prefix is refused exactly when it
+ * goes past ZSTR_MAX_LEN. The bytes already in the buffer go from two below
+ * that point up to where the string would not fit even without escapes. */
+static void check_reserve_limit(void)
+{
+    static const size_t lens[] = { 8, 9, 15, 16, 17, 64, 136, 300 };
+    static zend_string str;
+    static char s[300];
+    for (size_t l = 0; l < sizeof(lens) / sizeof(lens[0]); l++) {
+        size_t len = lens[l];
+        for (size_t tail = 1; tail <= len / 8; tail++) {
+            size_t reserve = len - tail + 1 + FASTJSON_STRING_REST_SIZE(tail);
+            memset(s, 'a', len - tail);
+            memset(s + len - tail, '"', tail);
+            for (size_t used = ZSTR_MAX_LEN - reserve - 2;
+                    used <= ZSTR_MAX_LEN - len; used++) {
+                smart_str buf = { &str, 0 };
+                str.len = used;
+                largest_total = 0;
+                fj_string_size_status status =
+                    fastjson_write_large_json_string(&buf, s, len, 0);
+                bool fits = used + reserve <= ZSTR_MAX_LEN;
+                expect(status == (fits ? FJ_STRING_SIZE_OK
+                                       : FJ_STRING_SIZE_TOO_LARGE),
+                       "status for length, tail, used", len, tail, used);
+                expect(largest_total == (fits ? used + reserve : 0),
+                       "reserve for length, tail, used", len, tail, used);
+            }
+        }
+    }
+}
+
+#if defined(__SSE2__)
+char *fastjson_write_ascii_escapes(char *cur, const char *s, size_t len,
+    yyjson_write_flag flags) __attribute__((noinline));
+
+LIFTED_ESCAPE_WRITER
+
+static __attribute__((noinline)) void fill_stack(unsigned char byte)
+{
+    volatile unsigned char stack[1024];
+    for (size_t i = 0; i < sizeof(stack); i++) stack[i] = byte;
+}
+
+/* The writer stores whole blocks, so bytes land after the string's end. They
+ * must not depend on what the stack held, and must stay in the reserve. */
+static void check_spare_bytes(void)
+{
+    static const char units[][3] = { "\"", "\x01", "a\"", "\x01" "a" };
+    static char s[100], out[2][1024];
+    for (size_t u = 0; u < sizeof(units) / sizeof(units[0]); u++) {
+        size_t unit = strlen(units[u]);
+        for (size_t len = 1; len <= sizeof(s); len++) {
+            for (size_t i = 0; i < len; i++) s[i] = units[u][i % unit];
+            for (int run = 0; run < 2; run++) {
+                memset(out[run], 0xEE, sizeof(out[run]));
+                fill_stack(run ? 0x55 : 0xAA);
+                fastjson_write_ascii_escapes(out[run], s, len, 0);
+            }
+            expect(memcmp(out[0], out[1], sizeof(out[0])) == 0,
+                   "stack bytes after the string for unit, length", u, len, 0);
+            size_t end = sizeof(out[0]);
+            while (end > 0 && (unsigned char)out[0][end - 1] == 0xEE) end--;
+            expect(end <= FASTJSON_STRING_REST_SIZE(len),
+                   "write past the reserve for unit, length, end", u, len, end);
+        }
+    }
+}
+#endif
+
+int main(void)
+{
+    check_reserve_limit();
+#if defined(__SSE2__)
+    check_spare_bytes();
+#endif
+    printf("%d checks, %d failures\n", checks, failures);
+    return failures != 0;
+}

@@ -68,12 +68,15 @@ fj_string_size_status fastjson_write_hex_json_string_tail(
  * source string peaked at 828 KiB under the 6x reserve). From 8 MiB it
  * copies clean ASCII in one fused scan and measures the exact output of
  * anything else first. Shorter strings, and reserves that
- * already fit, keep yyjson's one-pass writer, which is faster and whose
+ * already fit, keep the one-pass writers, which are faster and whose
  * headroom costs at most 48 KiB. From 256 KiB the sized writer is always
  * used: it measured -35%/-31% on x86_64 and +8% on aarch64 versus 6x at
  * that size; re-measure both before moving it. */
 #define FASTJSON_EXACT_STRING_THRESHOLD (8 * 1024)
 #define FASTJSON_EXACT_STRING_ALWAYS (256 * 1024)
+
+/* Bytes to reserve for fastjson_write_string_rest(). */
+#define FASTJSON_STRING_REST_SIZE(len) ((len) * 6 + 16)
 
 static zend_always_inline bool fastjson_string_wants_sized_writer(
     const smart_str *buf, size_t len)
@@ -86,7 +89,8 @@ static zend_always_inline bool fastjson_string_wants_sized_writer(
     }
     size_t used = buf->s ? ZSTR_LEN(buf->s) : 0;
     /* smart_str_alloc() grows once used + add reaches a, so equal is short. */
-    return buf->a < used || buf->a - used <= len * 6 + 2;
+    return buf->a < used
+        || buf->a - used <= 1 + FASTJSON_STRING_REST_SIZE(len);
 }
 /* Non-ASCII preflight measured +75%/+160% on x86_64/aarch64 at 1 MiB.
  * Delay it until the 6x reservation reaches 48 MiB against a 128M memory_limit.
@@ -334,6 +338,38 @@ static zend_always_inline size_t fastjson_copy_unescaped(
                                              php_flags);
     }
     return fastjson_copy_clean_ascii(dst, s, len, escape_slashes);
+}
+
+/* yyjson_write_string_to_buf() for the rest of a string: cur follows a byte of
+ * that string, where the opening quote lands and is then replaced. */
+static zend_always_inline char *fastjson_continue_string(
+    char *cur, const char *s, size_t len, yyjson_write_flag flags)
+{
+    char *at = cur - 1;
+    char saved = *at;
+    cur = yyjson_write_string_to_buf(at, s, len, flags);
+    *at = saved;
+    return cur;
+}
+
+#if defined(__SSE2__)
+char *fastjson_write_ascii_escapes(char *cur, const char *s, size_t len,
+                                   yyjson_write_flag flags);
+#endif
+
+/* Write the len > 0 bytes from s on and a closing quote at cur, where a copy
+ * stopped at s[0], with the escapes flags ask for but no JSON_HEX_* ones.
+ * Returns the end, or NULL on malformed UTF-8. */
+static zend_always_inline char *fastjson_write_string_rest(
+    char *cur, const char *s, size_t len, yyjson_write_flag flags)
+{
+#if defined(__SSE2__)
+    /* yyjson's vector scan covers text that starts with other characters. */
+    if ((unsigned char)*s < 0x80) {
+        return fastjson_write_ascii_escapes(cur, s, len, flags);
+    }
+#endif
+    return fastjson_continue_string(cur, s, len, flags);
 }
 
 /* Reports whether the JSON_HEX_* bits in flags would rewrite the encoded form

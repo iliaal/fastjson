@@ -679,9 +679,113 @@ static char *fastjson_write_hex_string_to_buf(char *cur, const char *s,
     return cur;
 }
 
-/* Each chunk is written in place: the writer's opening quote lands on the
- * byte before the output end and is restored afterwards, so its body
- * starts over the previous chunk's closing quote. The buffer only needs
+#if defined(__SSE2__)
+/* Load the len bytes at s, 1 to 16, without reading past them. */
+static zend_always_inline __m128i fj_load_short(const char *s, size_t len)
+{
+    if (len == 16) {
+        return _mm_loadu_si128((const __m128i *)s);
+    }
+    if (len >= 8) {
+        __m128i high = _mm_loadl_epi64((const __m128i *)(s + len - 8));
+        return _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i *)s),
+            _mm_srl_epi64(high, _mm_cvtsi32_si128((int)(16 - len) * 8)));
+    }
+    __m128i low, high;
+    if (len >= 4) {
+        uint32_t a, b;
+        memcpy(&a, s, 4);
+        memcpy(&b, s + len - 4, 4);
+        low = _mm_cvtsi32_si128((int)a);
+        high = _mm_cvtsi32_si128((int)b);
+        return _mm_or_si128(low,
+            _mm_sll_epi64(high, _mm_cvtsi32_si128((int)(len - 4) * 8)));
+    }
+    unsigned int w = (unsigned char)s[0];
+    w |= (unsigned int)(unsigned char)s[len >> 1] << ((len >> 1) * 8);
+    w |= (unsigned int)(unsigned char)s[len - 1] << ((len - 1) * 8);
+    return _mm_cvtsi32_si128((int)w);
+}
+
+char *fastjson_write_ascii_escapes(char *cur, const char *s, size_t len,
+                                   yyjson_write_flag flags)
+{
+    /* The character after the backslash, or 0 for \u00XX. */
+    static const char escape[128] = {
+        0,0,0,0,0,0,0,0,'b','t','n',0,'f','r',0,0,
+        ['"'] = '"', ['/'] = '/', ['\\'] = '\\',
+    };
+    const __m128i v_min = _mm_set1_epi8(0x20);
+    const __m128i v_quot = _mm_set1_epi8('"');
+    const __m128i v_bsl = _mm_set1_epi8('\\');
+    const __m128i v_fsl = _mm_set1_epi8(
+        flags & YYJSON_WRITE_ESCAPE_SLASHES ? '/' : '"');
+    const char *end = s + len;
+    char last[32];
+    while (s < end) {
+        size_t left = (size_t)(end - s);
+        size_t n = left < 16 ? left : 16;
+        const char *block = s;
+        __m128i v = fj_load_short(s, n);
+        __m128i bad = _mm_cmplt_epi8(v, v_min);
+        bad = _mm_or_si128(bad, _mm_cmpeq_epi8(v, v_quot));
+        bad = _mm_or_si128(bad, _mm_cmpeq_epi8(v, v_bsl));
+        bad = _mm_or_si128(bad, _mm_cmpeq_epi8(v, v_fsl));
+        unsigned int mask = (unsigned int)_mm_movemask_epi8(bad)
+            & ((1u << n) - 1);
+        _mm_storeu_si128((__m128i *)cur, v);
+        if (EXPECTED(mask == 0)) {
+            cur += n;
+            s += n;
+            continue;
+        }
+        if (left < 32) {
+            /* The copies below read up to 31 bytes from the block's start. */
+            _mm_storeu_si128((__m128i *)last, v);
+            _mm_storeu_si128((__m128i *)(last + 16), _mm_setzero_si128());
+            block = last;
+        }
+        while (mask != 0) {
+            size_t i = (size_t)zend_ulong_ntz(mask);
+            unsigned char c = (unsigned char)block[i];
+            if (UNEXPECTED(c >= 0x80)) {
+                n = i;
+                break;
+            }
+            /* The escape's last character takes the place of the byte, which
+             * moves the rest of the block up by the characters before it. */
+            char e = escape[c];
+            if (UNEXPECTED(e == 0)) {
+                memcpy(cur + i, "\\u00", 4);
+                cur[i + 4] = (char)('0' + (c >> 4));
+                cur += 5;
+                e = "0123456789abcdef"[c & 15];
+            } else {
+                cur[i] = '\\';
+                cur++;
+            }
+            _mm_storeu_si128((__m128i *)(cur + i),
+                _mm_loadu_si128((const __m128i *)(block + i)));
+            cur[i] = e;
+            mask &= mask - 1;
+        }
+        cur += n;
+        s += n;
+        if (UNEXPECTED(mask != 0)) {
+            break;
+        }
+    }
+    if (EXPECTED(s == end)) {
+        *cur++ = '"';
+        return cur;
+    }
+    return fastjson_continue_string(cur, s, (size_t)(end - s), flags);
+}
+#endif
+
+/* Each chunk is written in place: a writer's opening quote, if it writes one,
+ * lands on the byte before the output end and is restored afterwards, so its
+ * body starts over the previous chunk's closing quote. The buffer only needs
  * one chunk's 6x worst case of headroom, grown geometrically so heavy
  * escaping does not realloc once per chunk. Pass 0 as php_flags unless
  * JSON_HEX_* escapes apply. */
@@ -710,7 +814,7 @@ static fj_string_size_status fastjson_write_json_string_chunked(
             ZSTR_LEN(buf->s) = current;
             return FJ_STRING_SIZE_INVALID_UTF8;
         }
-        size_t need = n * 6 + 2;
+        size_t need = FASTJSON_STRING_REST_SIZE(n);
         if (UNEXPECTED(need > ZSTR_MAX_LEN - out)) {
             ZSTR_LEN(buf->s) = current;
             return FJ_STRING_SIZE_TOO_LARGE;
@@ -734,7 +838,7 @@ static fj_string_size_status fastjson_write_json_string_chunked(
         char saved = *at;
         char *end = php_flags & FASTJSON_ENCODE_HEX_MASK
             ? fastjson_write_hex_string_to_buf(at, s + pos, n, flags, php_flags)
-            : yyjson_write_string_to_buf(at, s + pos, n, flags);
+            : fastjson_write_string_rest(at + 1, s + pos, n, flags);
         *at = saved;
         if (UNEXPECTED(end == NULL || end - at < 2)) {
             ZSTR_LEN(buf->s) = current;
@@ -887,21 +991,19 @@ fj_string_size_status fastjson_write_large_json_string(
         }
         if (prefix_len >= len - len / 8) {
             size_t tail_len = len - prefix_len;
-            if (UNEXPECTED(tail_len >
-                    (ZSTR_MAX_LEN - current - prefix_len - 2) / 6)) {
+            /* The length check above leaves tail_len + 2 bytes or more after
+             * the prefix, and tail_len is under 1 MiB: neither side wraps. */
+            if (UNEXPECTED(FASTJSON_STRING_REST_SIZE(tail_len)
+                    > ZSTR_MAX_LEN - current - prefix_len - 1)) {
                 return FJ_STRING_SIZE_TOO_LARGE;
             }
-            smart_str_alloc(buf, prefix_len + tail_len * 6 + 2, 0);
+            smart_str_alloc(buf, prefix_len + 1
+                + FASTJSON_STRING_REST_SIZE(tail_len), 0);
             char *cur = ZSTR_VAL(buf->s) + current;
             cur[0] = '"';
             memcpy(cur + 1, s, prefix_len);
-            /* Write yyjson's opening quote over the last copied prefix byte
-             * (or opening quote if prefix_len == 0) and restore it, avoiding memmove. */
-            char *at = cur + prefix_len;
-            char saved = *at;
-            char *end = yyjson_write_string_to_buf(
-                at, s + prefix_len, tail_len, flags);
-            *at = saved;
+            char *end = fastjson_write_string_rest(
+                cur + 1 + prefix_len, s + prefix_len, tail_len, flags);
             if (UNEXPECTED(end == NULL)) {
                 return FJ_STRING_SIZE_INVALID_UTF8;
             }
