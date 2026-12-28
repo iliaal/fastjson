@@ -88,20 +88,19 @@ static bool fj_splice_write_escaped_tail(fj_splice_ctx *ctx, size_t start_pos,
         return fj_splice_string_status(ctx, fastjson_write_hex_json_string_tail(
             &ctx->buf, s, len, pos, start_pos, ctx->yflags, ctx->flags));
     }
-    if (UNEXPECTED(tail_len > (ZSTR_MAX_LEN - 2 - pos) / 6)) {
+    if (UNEXPECTED(tail_len > (ZSTR_MAX_LEN - 17 - pos) / 6)) {
         ctx->status = FJ_SPLICE_TOO_LARGE;
         return false;
     }
     /* Advance ZSTR_LEN over opening quote + clean prefix so reallocation preserves them. */
     ZSTR_LEN(ctx->buf.s) = start_pos + 1 + pos;
-    if (!fj_splice_reserve(ctx, tail_len * 6 + 2)) {
+    if (!fj_splice_reserve(ctx, FASTJSON_STRING_REST_SIZE(tail_len))) {
         ZSTR_LEN(ctx->buf.s) = start_pos;
         return false;
     }
-    char *at = ZSTR_VAL(ctx->buf.s) + start_pos + pos;
-    char saved = *at;
-    char *end = yyjson_write_string_to_buf(at, s + pos, tail_len, ctx->yflags);
-    *at = saved;
+    char *end = fastjson_write_string_rest(
+        ZSTR_VAL(ctx->buf.s) + start_pos + 1 + pos, s + pos, tail_len,
+        ctx->yflags);
     if (UNEXPECTED(end == NULL)) {
         ZSTR_LEN(ctx->buf.s) = start_pos;
         ctx->status = FJ_SPLICE_INVALID_UTF8;

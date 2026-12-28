@@ -244,22 +244,20 @@ static zend_never_inline bool dw_emit_string_tail(
         }
         return dw_emit_string_invalid_utf8(ctx, s, len, is_key);
     }
-    if (UNEXPECTED(tail_len > (ZSTR_MAX_LEN - 2 - pos) / 6)) {
+    if (UNEXPECTED(tail_len > (ZSTR_MAX_LEN - 17 - pos) / 6)) {
         ZSTR_LEN(ctx->buf.s) = start_pos;
         return dw_fail_too_large(ctx);
     }
     /* Advance ZSTR_LEN over the copied opening quote + clean prefix so a
      * smart_str reallocation preserves them; restored on any error exit. */
     ZSTR_LEN(ctx->buf.s) = start_pos + 1 + pos;
-    if (!dw_reserve(ctx, tail_len * 6 + 2)) {
+    if (!dw_reserve(ctx, FASTJSON_STRING_REST_SIZE(tail_len))) {
         ZSTR_LEN(ctx->buf.s) = start_pos;
         return false;
     }
-    char *cur = ZSTR_VAL(ctx->buf.s) + start_pos;
-    char *at = cur + pos;
-    char saved = *at;
-    char *end = yyjson_write_string_to_buf(at, s + pos, tail_len, ctx->yflags);
-    *at = saved;
+    char *end = fastjson_write_string_rest(
+        ZSTR_VAL(ctx->buf.s) + start_pos + 1 + pos, s + pos, tail_len,
+        ctx->yflags);
     if (EXPECTED(end != NULL)) {
         ZSTR_LEN(ctx->buf.s) = (size_t)(end - ZSTR_VAL(ctx->buf.s));
         return true;
