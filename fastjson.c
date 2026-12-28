@@ -742,6 +742,7 @@ char *fastjson_write_ascii_escapes(char *cur, const char *s, size_t len,
         if (left < 32) {
             /* The copies below read up to 31 bytes from the block's start. */
             _mm_storeu_si128((__m128i *)last, v);
+            _mm_storeu_si128((__m128i *)(last + 16), _mm_setzero_si128());
             block = last;
         }
         while (mask != 0) {
@@ -990,8 +991,10 @@ fj_string_size_status fastjson_write_large_json_string(
         }
         if (prefix_len >= len - len / 8) {
             size_t tail_len = len - prefix_len;
-            if (UNEXPECTED(tail_len >
-                    (ZSTR_MAX_LEN - current - prefix_len - 17) / 6)) {
+            /* The length check above leaves tail_len + 2 bytes or more after
+             * the prefix, and tail_len is under 1 MiB: neither side wraps. */
+            if (UNEXPECTED(FASTJSON_STRING_REST_SIZE(tail_len)
+                    > ZSTR_MAX_LEN - current - prefix_len - 1)) {
                 return FJ_STRING_SIZE_TOO_LARGE;
             }
             smart_str_alloc(buf, prefix_len + 1

@@ -88,7 +88,7 @@ static bool fj_splice_write_escaped_tail(fj_splice_ctx *ctx, size_t start_pos,
         return fj_splice_string_status(ctx, fastjson_write_hex_json_string_tail(
             &ctx->buf, s, len, pos, start_pos, ctx->yflags, ctx->flags));
     }
-    if (UNEXPECTED(tail_len > (ZSTR_MAX_LEN - 17 - pos) / 6)) {
+    if (UNEXPECTED(tail_len > (ZSTR_MAX_LEN - 16) / 6)) {
         ctx->status = FJ_SPLICE_TOO_LARGE;
         return false;
     }

@@ -244,7 +244,7 @@ static zend_never_inline bool dw_emit_string_tail(
         }
         return dw_emit_string_invalid_utf8(ctx, s, len, is_key);
     }
-    if (UNEXPECTED(tail_len > (ZSTR_MAX_LEN - 17 - pos) / 6)) {
+    if (UNEXPECTED(tail_len > (ZSTR_MAX_LEN - 16) / 6)) {
         ZSTR_LEN(ctx->buf.s) = start_pos;
         return dw_fail_too_large(ctx);
     }
