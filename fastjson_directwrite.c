@@ -1346,15 +1346,16 @@ static bool dw_emit_object_props(fastjson_dw_ctx *ctx, zval *zv,
             "Recursion detected", false);
     }
 
+    bool custom_props = obj->handlers->get_properties != zend_std_get_properties
+        || obj->handlers->get_properties_for != NULL;
+#if PHP_VERSION_ID >= 80400
+    /* Fetching properties can initialize a ghost and clear its lazy flag. */
+    custom_props = custom_props || zend_object_is_lazy(obj);
+#endif
     /* The JSON-purpose property view gives engine objects (DateTime,
      * ArrayObject) the property set ext/json sees. Pair it with
      * zend_release_properties() on every exit path. */
     HashTable *props = zend_get_properties_for(zv, ZEND_PROP_PURPOSE_JSON);
-    bool custom_props = obj->handlers->get_properties != zend_std_get_properties
-        || obj->handlers->get_properties_for != NULL;
-#if PHP_VERSION_ID >= 80400
-    custom_props = custom_props || zend_object_is_lazy(obj);
-#endif
     if (UNEXPECTED(custom_props)) {
         ctx->serialize_precision = (int)PG(serialize_precision);
     }
