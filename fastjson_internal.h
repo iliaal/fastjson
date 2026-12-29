@@ -388,6 +388,41 @@ static zend_always_inline bool fastjson_hex_tail_needed(
             || fastjson_hex_escape_needed(s, len, flags));
 }
 
+/* Finish a pre-copied opening quote and clean prefix of pos bytes. The
+ * caller has reserved at least len + 2 bytes at start_pos and pos < len.
+ * On failure reset to start_pos so the caller can apply its own error policy. */
+static zend_always_inline fj_string_size_status fastjson_write_escaped_string_tail(
+    smart_str *buf, const char *s, size_t len, size_t pos, size_t start_pos,
+    yyjson_write_flag flags, zend_long php_flags)
+{
+    size_t tail_len = len - pos;
+    if (UNEXPECTED(fastjson_hex_tail_needed(s + pos, tail_len, php_flags))) {
+        return fastjson_write_hex_json_string_tail(
+            buf, s, len, pos, start_pos, flags, php_flags);
+    }
+    if (UNEXPECTED(tail_len > (ZSTR_MAX_LEN - 16) / 6)) {
+        ZSTR_LEN(buf->s) = start_pos;
+        return FJ_STRING_SIZE_TOO_LARGE;
+    }
+    /* Include the prefix in the live length so buffer growth preserves it. */
+    size_t prefix_end = start_pos + 1 + pos;
+    size_t reserve = FASTJSON_STRING_REST_SIZE(tail_len);
+    if (UNEXPECTED(reserve > ZSTR_MAX_LEN - prefix_end)) {
+        ZSTR_LEN(buf->s) = start_pos;
+        return FJ_STRING_SIZE_TOO_LARGE;
+    }
+    ZSTR_LEN(buf->s) = prefix_end;
+    smart_str_alloc(buf, reserve, 0);
+    char *end = fastjson_write_string_rest(
+        ZSTR_VAL(buf->s) + prefix_end, s + pos, tail_len, flags);
+    if (UNEXPECTED(end == NULL)) {
+        ZSTR_LEN(buf->s) = start_pos;
+        return FJ_STRING_SIZE_INVALID_UTF8;
+    }
+    ZSTR_LEN(buf->s) = (size_t)(end - ZSTR_VAL(buf->s));
+    return FJ_STRING_SIZE_OK;
+}
+
 /* Out-of-line decimal writer for uint64_t >= 10000 (defined in fastjson.c). */
 char *fastjson_write_u64_large(char *dst, uint64_t u);
 
