@@ -205,15 +205,29 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
         }
 #endif
         /* A flat array has one yyjson_val per element, including empty
-         * containers. Sample four values to choose the direct fill loop
-         * without sending mixed arrays with one leading ID/flag down it. */
-        if (n >= 16 && unsafe_yyjson_arr_is_flat(val)
-                && ((yyjson_is_num(first) && yyjson_is_num(first + 1)
-                     && yyjson_is_num(first + 2) && yyjson_is_num(first + 3))
-                    || (yyjson_is_bool(first) && yyjson_is_bool(first + 1)
-                        && yyjson_is_bool(first + 2) && yyjson_is_bool(first + 3)))) {
+         * containers. Sample four direct-fill scalar types (NULL, BOOL, NUM,
+         * contiguous in yyjson's type tags) instead of requiring the same
+         * type: nullable metric and availability columns often mix them. */
+        bool scalar_prefix = false;
+        if (n >= 16 && unsafe_yyjson_arr_is_flat(val)) {
+            scalar_prefix = true;
+            for (size_t i = 0; i < 4; i++) {
+                yyjson_type type = unsafe_yyjson_get_type(first + i);
+                if (type < YYJSON_TYPE_NULL || type > YYJSON_TYPE_NUM) {
+                    scalar_prefix = false;
+                    break;
+                }
+            }
+        }
+        if (scalar_prefix) {
             yyjson_val *item = first;
             bool fill_ok = true;
+#if !FJ_WALK_SANITIZE
+            /* The prefix is scalar, but later strings may repeat. Preserve
+             * the generic walk's immediately preceding string predictor. */
+            zval previous_string;
+            ZVAL_UNDEF(&previous_string);
+#endif
             ZEND_HASH_FILL_PACKED(Z_ARRVAL_P(out)) {
                 for (size_t i = 0; i < n; i++, item++) {
                     if (UNEXPECTED(fastjson_oom_pending())) {
@@ -260,13 +274,24 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
                         continue;
                     }
                     zval child;
+                    const zval *like_item = NULL;
+#if !FJ_WALK_SANITIZE
+                    if (i > 0 && yyjson_is_str(item - 1)) {
+                        like_item = &previous_string;
+                    }
+#endif
                     if (UNEXPECTED(!FJ_WALK_LEAF_NAME(wctx, item,
                                                      remaining_depth - 1,
-                                                     NULL, &child))) {
+                                                     like_item, &child))) {
                         zval_ptr_dtor(&child);
                         fill_ok = false;
                         break;
                     }
+#if !FJ_WALK_SANITIZE
+                    if (yyjson_is_str(item)) {
+                        ZVAL_COPY_VALUE(&previous_string, &child);
+                    }
+#endif
                     ZEND_HASH_FILL_ADD(&child);
                 }
             } ZEND_HASH_FILL_END();
