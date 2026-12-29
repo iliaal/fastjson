@@ -107,27 +107,56 @@ static zend_always_inline bool fastjson_string_wants_sized_writer(
  * (SMART_STR_START_LEN = 256 - 24 - 1 = 231 B); 256 would jump directly to a 4 KiB page. */
 #define FASTJSON_SMART_STR_INIT_CAP 224
 
-/* 33-byte static "\n" + 32 spaces table collapses level <= 8 to one append. */
-static zend_always_inline void fastjson_append_newline_indent(
-    smart_str *buf, int level)
+/* Start a new line of pretty output: an optional ',' after the previous item,
+ * '\n', the indentation, and the closing bracket unless close is 0. Levels up
+ * to 11 copy a fixed 16 or 48 bytes, which costs less than the exact length. */
+static zend_always_inline void fastjson_append_line(
+    smart_str *buf, bool comma, int level, char close)
 {
-    static const char nl_spaces[] = "\n                                ";
-    if (EXPECTED(level <= 8)) {
-        smart_str_appendl(buf, nl_spaces, 1 + (size_t)level * 4);
+    static const char nl_spaces[] =
+        "\n                                               ";
+    if (EXPECTED(level <= 11)) {
+        smart_str_alloc(buf, 1 + 48, 0);
+        size_t len = ZSTR_LEN(buf->s);
+        char *p = ZSTR_VAL(buf->s) + len;
+        size_t line = (size_t)comma + 1 + (size_t)level * 4;
+        *p = ',';
+        if (level <= 3) {
+            memcpy(p + comma, nl_spaces, 16);
+        } else {
+            memcpy(p + comma, nl_spaces, 48);
+        }
+        if (close != 0) {
+            p[line++] = close;
+        }
+        ZSTR_LEN(buf->s) = len + line;
         return;
     }
-    if (EXPECTED((size_t)level <= (ZSTR_MAX_LEN - 1) / 4)) {
+    if (EXPECTED((size_t)level <= (ZSTR_MAX_LEN - 3) / 4)) {
         size_t spaces = (size_t)level * 4;
-        smart_str_alloc(buf, spaces + 1, 0);
+        smart_str_alloc(buf, spaces + 3, 0);
         char *p = ZSTR_VAL(buf->s) + ZSTR_LEN(buf->s);
+        if (comma) {
+            *p++ = ',';
+        }
         *p++ = '\n';
         memset(p, ' ', spaces);
-        ZSTR_LEN(buf->s) += spaces + 1;
+        p += spaces;
+        if (close != 0) {
+            *p++ = close;
+        }
+        ZSTR_LEN(buf->s) = (size_t)(p - ZSTR_VAL(buf->s));
         return;
+    }
+    if (comma) {
+        smart_str_appendc(buf, ',');
     }
     smart_str_appendc(buf, '\n');
     for (int i = 0; i < level; i++) {
         smart_str_appendl(buf, "    ", 4);
+    }
+    if (close != 0) {
+        smart_str_appendc(buf, close);
     }
 }
 

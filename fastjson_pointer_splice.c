@@ -64,7 +64,7 @@ static bool fj_splice_stack_ok(fj_splice_ctx *ctx)
 
 static inline void fj_splice_newline_indent(fj_splice_ctx *ctx, int level)
 {
-    fastjson_append_newline_indent(&ctx->buf, level);
+    fastjson_append_line(&ctx->buf, false, level, 0);
 }
 
 static bool fj_splice_string_status(fj_splice_ctx *ctx,
