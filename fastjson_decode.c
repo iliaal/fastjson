@@ -631,7 +631,16 @@ static zend_string *fastjson_read_stream(php_stream *stream, bool *read_failed)
     smart_str read_buf = {0};
     char chunk[8192];
     while (true) {
+        /* Filtered/other streams grow the smart string without an INSITU
+         * allocation. Stop before another read or append once a read or
+         * allocation has queued a memory-limit error. */
+        if (UNEXPECTED(fastjson_oom_pending())) {
+            goto oom;
+        }
         ssize_t got = php_stream_read(stream, chunk, sizeof(chunk));
+        if (UNEXPECTED(fastjson_oom_pending())) {
+            goto oom;
+        }
         if (got > 0) {
             smart_str_appendl(&read_buf, chunk, (size_t)got);
             continue;
@@ -646,6 +655,11 @@ static zend_string *fastjson_read_stream(php_stream *stream, bool *read_failed)
     }
     smart_str_0(&read_buf);
     return read_buf.s;
+
+oom:
+    smart_str_free(&read_buf);
+    *read_failed = true;
+    return ZSTR_EMPTY_ALLOC();
 }
 
 /* Reads and closes stream. Resource references and NO_FCLOSE do not block
@@ -838,8 +852,10 @@ PHP_FUNCTION(fastjson_file_decode)
                 stream, &retry_failed);
             if (retry_failed) {
                 zend_string_release(contents);
-                fastjson_set_error_code(FASTJSON_ERROR_SYNTAX,
-                                        "Failed to read file");
+                if (!fastjson_oom_pending()) {
+                    fastjson_set_error_code(FASTJSON_ERROR_SYNTAX,
+                                            "Failed to read file");
+                }
                 RETURN_NULL();
             }
             doc = fastjson_read_doc(ZSTR_VAL(contents), ZSTR_LEN(contents),
@@ -877,8 +893,10 @@ PHP_FUNCTION(fastjson_file_decode)
     }
     if (read_failed) {
         zend_string_release(contents);
-        fastjson_set_error_code(FASTJSON_ERROR_SYNTAX,
-                                "Failed to read file");
+        if (!fastjson_oom_pending()) {
+            fastjson_set_error_code(FASTJSON_ERROR_SYNTAX,
+                                    "Failed to read file");
+        }
         RETURN_NULL();
     }
 
