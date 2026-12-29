@@ -232,37 +232,14 @@ static zend_never_inline bool dw_emit_string_tail(
     fastjson_dw_ctx *ctx, const char *s, size_t len, size_t pos,
     size_t start_pos, bool is_key)
 {
-    size_t tail_len = len - pos;
-    if (UNEXPECTED(fastjson_hex_tail_needed(s + pos, tail_len, ctx->flags))) {
-        fj_string_size_status status = fastjson_write_hex_json_string_tail(
-            &ctx->buf, s, len, pos, start_pos, ctx->yflags, ctx->flags);
-        if (status == FJ_STRING_SIZE_OK) {
-            return true;
-        }
-        if (status == FJ_STRING_SIZE_TOO_LARGE) {
-            return dw_fail_too_large(ctx);
-        }
-        return dw_emit_string_invalid_utf8(ctx, s, len, is_key);
-    }
-    if (UNEXPECTED(tail_len > (ZSTR_MAX_LEN - 16) / 6)) {
-        ZSTR_LEN(ctx->buf.s) = start_pos;
-        return dw_fail_too_large(ctx);
-    }
-    /* Advance ZSTR_LEN over the copied opening quote + clean prefix so a
-     * smart_str reallocation preserves them; restored on any error exit. */
-    ZSTR_LEN(ctx->buf.s) = start_pos + 1 + pos;
-    if (!dw_reserve(ctx, FASTJSON_STRING_REST_SIZE(tail_len))) {
-        ZSTR_LEN(ctx->buf.s) = start_pos;
-        return false;
-    }
-    char *end = fastjson_write_string_rest(
-        ZSTR_VAL(ctx->buf.s) + start_pos + 1 + pos, s + pos, tail_len,
-        ctx->yflags);
-    if (EXPECTED(end != NULL)) {
-        ZSTR_LEN(ctx->buf.s) = (size_t)(end - ZSTR_VAL(ctx->buf.s));
+    fj_string_size_status status = fastjson_write_escaped_string_tail(
+        &ctx->buf, s, len, pos, start_pos, ctx->yflags, ctx->flags);
+    if (status == FJ_STRING_SIZE_OK) {
         return true;
     }
-    ZSTR_LEN(ctx->buf.s) = start_pos;
+    if (status == FJ_STRING_SIZE_TOO_LARGE) {
+        return dw_fail_too_large(ctx);
+    }
     return dw_emit_string_invalid_utf8(ctx, s, len, is_key);
 }
 

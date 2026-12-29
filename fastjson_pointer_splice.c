@@ -83,31 +83,8 @@ static bool fj_splice_string_status(fj_splice_ctx *ctx,
 static bool fj_splice_write_escaped_tail(fj_splice_ctx *ctx, size_t start_pos,
                                          const char *s, size_t len, size_t pos)
 {
-    size_t tail_len = len - pos;
-    if (UNEXPECTED(fastjson_hex_tail_needed(s + pos, tail_len, ctx->flags))) {
-        return fj_splice_string_status(ctx, fastjson_write_hex_json_string_tail(
-            &ctx->buf, s, len, pos, start_pos, ctx->yflags, ctx->flags));
-    }
-    if (UNEXPECTED(tail_len > (ZSTR_MAX_LEN - 16) / 6)) {
-        ctx->status = FJ_SPLICE_TOO_LARGE;
-        return false;
-    }
-    /* Advance ZSTR_LEN over opening quote + clean prefix so reallocation preserves them. */
-    ZSTR_LEN(ctx->buf.s) = start_pos + 1 + pos;
-    if (!fj_splice_reserve(ctx, FASTJSON_STRING_REST_SIZE(tail_len))) {
-        ZSTR_LEN(ctx->buf.s) = start_pos;
-        return false;
-    }
-    char *end = fastjson_write_string_rest(
-        ZSTR_VAL(ctx->buf.s) + start_pos + 1 + pos, s + pos, tail_len,
-        ctx->yflags);
-    if (UNEXPECTED(end == NULL)) {
-        ZSTR_LEN(ctx->buf.s) = start_pos;
-        ctx->status = FJ_SPLICE_INVALID_UTF8;
-        return false;
-    }
-    ZSTR_LEN(ctx->buf.s) = (size_t)(end - ZSTR_VAL(ctx->buf.s));
-    return true;
+    return fj_splice_string_status(ctx, fastjson_write_escaped_string_tail(
+        &ctx->buf, s, len, pos, start_pos, ctx->yflags, ctx->flags));
 }
 
 static bool fj_splice_write_string(fj_splice_ctx *ctx, const char *s,

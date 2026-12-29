@@ -34,6 +34,7 @@ function lift(string $file, string $pattern): string {
 }
 $source = strtr(file_get_contents(__DIR__ . '/native/escape_tail_bounds.c'), [
     "\nLIFTED_SIZE_MACRO\n" => "\n" . lift('fastjson_internal.h', '/^#define FASTJSON_STRING_REST_SIZE\(.*$/m'),
+    "\nLIFTED_TAIL_WRITER\n" => "\n" . lift('fastjson_internal.h', '/^static zend_always_inline fj_string_size_status fastjson_write_escaped_string_tail\(.*?^\}$/ms'),
     "\nLIFTED_LARGE_WRITER\n" => "\n" . lift('fastjson.c', '/^fj_string_size_status fastjson_write_large_json_string\(.*?^\}$/ms'),
     "\nLIFTED_ESCAPE_WRITER\n" => "\n" . lift('fastjson.c', '/^static zend_always_inline __m128i fj_load_short\(.*?^\}$/ms')
         . lift('fastjson.c', '/^char \*fastjson_write_ascii_escapes\(.*?^\}$/ms'),

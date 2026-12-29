@@ -1,8 +1,9 @@
 /*
  * Harness for tests/encode_escape_tail_bounds.phpt, which puts the shipped
- * FASTJSON_STRING_REST_SIZE, fj_load_short(), fastjson_write_ascii_escapes()
- * and fastjson_write_large_json_string() into the LIFTED_* places below. A
- * small ZSTR_MAX_LEN and static buffers stand in for a buffer near the real
+ * FASTJSON_STRING_REST_SIZE, fj_load_short(), fastjson_write_ascii_escapes(),
+ * fastjson_write_large_json_string() and the shared pre-copied tail writer
+ * into the LIFTED_* places below. A small ZSTR_MAX_LEN and static buffers
+ * stand in for a buffer near the real
  * limit, which is too large for a test to allocate.
  */
 #include <stdbool.h>
@@ -19,6 +20,7 @@
 #define UNEXPECTED(x) (x)
 #define zend_ulong_ntz(x) __builtin_ctzll(x)
 typedef unsigned long long zend_ulong;
+typedef long zend_long;
 typedef uint32_t yyjson_write_flag;
 #define YYJSON_WRITE_ESCAPE_SLASHES 1u
 
@@ -48,6 +50,8 @@ static void expect(int cond, const char *what, size_t a, size_t b, size_t c)
 /* What fastjson_write_large_json_string() calls. Only the prefix-plus-tail
  * path is driven, so the rest must not be reached. */
 static size_t largest_total;
+static bool tail_invalid;
+static int hex_calls;
 
 static void smart_str_alloc(smart_str *buf, size_t add, int persistent)
 {
@@ -69,7 +73,7 @@ static char *fastjson_write_string_rest(char *cur, const char *s, size_t len,
                                         yyjson_write_flag flags)
 {
     (void)s; (void)len; (void)flags;
-    return cur + 1;
+    return tail_invalid ? NULL : cur + 1;
 }
 
 static fj_string_size_status fastjson_write_json_string_chunked(
@@ -110,6 +114,27 @@ static char *fastjson_continue_string(char *cur, const char *s, size_t len,
     return yyjson_write_string_to_buf(cur - 1, s, len, flags) + 1;
 }
 
+/* The lifted shared helper dispatches HEX tails through the existing
+ * writer; the simulated outcome checks its contract without allocating
+ * a real near-limit PHP string. Actual escaping is covered by PHPTs. */
+static bool fastjson_hex_tail_needed(const char *s, size_t len, zend_long flags)
+{
+    (void)s; (void)len;
+    return flags != 0;
+}
+
+static fj_string_size_status fastjson_write_hex_json_string_tail(
+    smart_str *buf, const char *s, size_t len, size_t pos, size_t start_pos,
+    yyjson_write_flag flags, zend_long php_flags)
+{
+    (void)s; (void)len; (void)flags; (void)php_flags;
+    hex_calls++;
+    ZSTR_LEN(buf->s) = tail_invalid ? start_pos : start_pos + 1 + pos + 1;
+    return tail_invalid ? FJ_STRING_SIZE_INVALID_UTF8 : FJ_STRING_SIZE_OK;
+}
+
+LIFTED_TAIL_WRITER
+
 LIFTED_LARGE_WRITER
 
 /* The reserve for a string with a clean prefix is refused exactly when it
@@ -142,6 +167,66 @@ static void check_reserve_limit(void)
             }
         }
     }
+}
+
+/* The direct writer and pointer splicer share this status/rollback path.
+ * Exercise both length guards independently, the exact fitting reserve,
+ * malformed-tail rollback, and dispatch to the HEX writer. */
+static void check_shared_tail(void)
+{
+    static zend_string str;
+    static char s[1000];
+    memset(s, 'a', sizeof(s));
+    const size_t pos = 5;
+    for (size_t tail = 1; tail <= 700; tail++) {
+        size_t reserve = FASTJSON_STRING_REST_SIZE(tail);
+        size_t len = pos + tail;
+        for (int delta = -1; delta <= 1; delta++) {
+            size_t used = reserve + pos + 2 <= ZSTR_MAX_LEN
+                ? ZSTR_MAX_LEN - reserve - pos - 1 + delta : 0;
+            smart_str buf = { &str, 0 };
+            str.len = used;
+            largest_total = 0;
+            size_t prefix_end = used + 1 + pos;
+            bool fits = reserve <= ZSTR_MAX_LEN - prefix_end;
+            fj_string_size_status status = fastjson_write_escaped_string_tail(
+                &buf, s, len, pos, used, 0, 0);
+            expect(status == (fits ? FJ_STRING_SIZE_OK : FJ_STRING_SIZE_TOO_LARGE),
+                   "shared tail status", tail, used, delta + 1);
+            expect(largest_total == (fits ? prefix_end + reserve : 0),
+                   "shared tail reserve", tail, used, delta + 1);
+            expect(str.len == (fits ? prefix_end + 1 : used),
+                   "shared tail length", tail, used, delta + 1);
+        }
+    }
+    /* Removing the multiplication guard would let a size_t wrap pass the
+     * remaining-capacity check. The simulated writer never reads this input. */
+    {
+        smart_str buf = { &str, 0 };
+        str.len = 20;
+        largest_total = 0;
+        fj_string_size_status status = fastjson_write_escaped_string_tail(
+            &buf, s, SIZE_MAX / 6 + 3, 1, 20, 0, 0);
+        expect(status == FJ_STRING_SIZE_TOO_LARGE && largest_total == 0
+                   && str.len == 20, "shared tail multiply overflow", 0, 0, 0);
+    }
+    for (int hex = 0; hex <= 1; hex++) {
+        for (int invalid = 0; invalid <= 1; invalid++) {
+            smart_str buf = { &str, 0 };
+            size_t used = 20;
+            str.len = used;
+            tail_invalid = invalid != 0;
+            hex_calls = 0;
+            fj_string_size_status status = fastjson_write_escaped_string_tail(
+                &buf, s, 20, pos, used, 0, hex);
+            expect(status == (invalid ? FJ_STRING_SIZE_INVALID_UTF8 : FJ_STRING_SIZE_OK),
+                   "shared tail error policy", hex, invalid, 0);
+            expect(str.len == (invalid ? used : used + pos + 2),
+                   "shared tail rollback", hex, invalid, str.len);
+            expect(hex_calls == hex, "shared HEX dispatch", hex, invalid, hex_calls);
+        }
+    }
+    tail_invalid = false;
 }
 
 #if defined(__SSE2__)
@@ -185,6 +270,7 @@ static void check_spare_bytes(void)
 int main(void)
 {
     check_reserve_limit();
+    check_shared_tail();
 #if defined(__SSE2__)
     check_spare_bytes();
 #endif
