@@ -5,8 +5,8 @@ fastjson
 --FILE--
 <?php
 
-/* Nesting beyond 8 levels takes the memset indent fast path in
- * dw_emit_newline_indent (shallower levels stay on the append loop). Both
+/* Nesting beyond 11 levels takes the memset indent path in
+ * fastjson_append_line (shallower levels copy a fixed-size block). Both
  * must produce byte-identical indentation to json_encode, so assert
  * parity across several deep shapes and pin the innermost indent width. */
 

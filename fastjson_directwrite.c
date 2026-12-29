@@ -157,9 +157,15 @@ yyjson_write_flag fastjson_translate_write_flags(zend_long php_flags,
     return yf;
 }
 
-static inline void dw_emit_newline_indent(fastjson_dw_ctx *ctx, int level)
+/* Separate a member or item from the one before it. */
+static zend_always_inline void dw_emit_separator(fastjson_dw_ctx *ctx,
+                                                 bool pretty, bool first)
 {
-    fastjson_append_newline_indent(&ctx->buf, level);
+    if (pretty) {
+        fastjson_append_line(&ctx->buf, !first, ctx->indent_level, 0);
+    } else if (!first) {
+        smart_str_appendc(&ctx->buf, ',');
+    }
 }
 
 static zend_always_inline bool dw_needs_hex_writer(const fastjson_dw_ctx *ctx,
@@ -593,8 +599,7 @@ static zend_never_inline bool dw_emit_array_slow(fastjson_dw_ctx *ctx,
         zval *item;
         ZEND_HASH_FOREACH_VAL(ht, item) {
             ZVAL_DEREF(item);
-            if (!first) smart_str_appendc(&ctx->buf, ',');
-            if (pretty) dw_emit_newline_indent(ctx, ctx->indent_level);
+            dw_emit_separator(ctx, pretty, first);
 #if FASTJSON_HAVE_NATIVE_STACK_LIMIT
             if (Z_TYPE_P(item) == IS_STRING
                     && !(ctx->flags & FASTJSON_ENCODE_NUMERIC_CHECK)
@@ -641,8 +646,7 @@ static zend_never_inline bool dw_emit_array_slow(fastjson_dw_ctx *ctx,
         zval *item;
         ZEND_HASH_FOREACH_KEY_VAL(ht, index, key, item) {
             ZVAL_DEREF(item);
-            if (!first) smart_str_appendc(&ctx->buf, ',');
-            if (pretty) dw_emit_newline_indent(ctx, ctx->indent_level);
+            dw_emit_separator(ctx, pretty, first);
             bool item_ok = false;
             if (EXPECTED(dw_emit_object_key(ctx, key, index))) {
 #if FASTJSON_HAVE_NATIVE_STACK_LIMIT
@@ -677,10 +681,11 @@ static zend_never_inline bool dw_emit_array_slow(fastjson_dw_ctx *ctx,
         } ZEND_HASH_FOREACH_END();
     }
     if (pretty) {
-        ctx->indent_level--;
-        dw_emit_newline_indent(ctx, ctx->indent_level);
+        fastjson_append_line(&ctx->buf, false, --ctx->indent_level,
+                             as_list ? ']' : '}');
+    } else {
+        smart_str_appendc(&ctx->buf, as_list ? ']' : '}');
     }
-    smart_str_appendc(&ctx->buf, as_list ? ']' : '}');
 
     if (need_recursion_guard) GC_UNPROTECT_RECURSION(ht);
     return true;
@@ -1268,8 +1273,7 @@ static bool dw_emit_object_props(fastjson_dw_ctx *ctx, zval *zv,
             }
             bool key_ok;
             if (UNEXPECTED(pretty)) {
-                if (!first) smart_str_appendc(&ctx->buf, ',');
-                dw_emit_newline_indent(ctx, ctx->indent_level);
+                dw_emit_separator(ctx, true, first);
                 key_ok = dw_emit_object_key(ctx, info->name, 0);
             } else {
                 key_ok = dw_emit_object_key_sep(ctx, info->name, 0, !first);
@@ -1306,10 +1310,10 @@ static bool dw_emit_object_props(fastjson_dw_ctx *ctx, zval *zv,
             first = false;
         }
         if (UNEXPECTED(body_open)) {
-            ctx->indent_level--;
-            dw_emit_newline_indent(ctx, ctx->indent_level);
+            fastjson_append_line(&ctx->buf, false, --ctx->indent_level, '}');
+        } else {
+            smart_str_appendc(&ctx->buf, '}');
         }
-        smart_str_appendc(&ctx->buf, '}');
         GC_UNPROTECT_RECURSION(obj);
         return true;
     }
@@ -1416,8 +1420,7 @@ static bool dw_emit_object_props(fastjson_dw_ctx *ctx, zval *zv,
         }
         ZVAL_DEREF(item);
         if (pretty && !body_open) { ctx->indent_level++; body_open = true; }
-        if (!first) smart_str_appendc(&ctx->buf, ',');
-        if (pretty) dw_emit_newline_indent(ctx, ctx->indent_level);
+        dw_emit_separator(ctx, pretty, first);
         if (UNEXPECTED(!dw_emit_object_key(ctx, key, index)
                 || !dw_encode_zval(ctx, item, remaining_depth - 1))) {
             if (ctx->hard_error && !ctx->discard_aborted) {
@@ -1453,10 +1456,10 @@ static bool dw_emit_object_props(fastjson_dw_ctx *ctx, zval *zv,
         first = false;
     } ZEND_HASH_FOREACH_END();
     if (body_open) {
-        ctx->indent_level--;
-        dw_emit_newline_indent(ctx, ctx->indent_level);
+        fastjson_append_line(&ctx->buf, false, --ctx->indent_level, '}');
+    } else {
+        smart_str_appendc(&ctx->buf, '}');
     }
-    smart_str_appendc(&ctx->buf, '}');
 
     if (need_recursion_guard) GC_UNPROTECT_RECURSION(recursion_rc);
     dw_release_properties(props, instance);
