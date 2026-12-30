@@ -975,14 +975,12 @@ static zend_never_inline bool dw_emit_array(fastjson_dw_ctx *ctx, HashTable *ht,
         /* Packed availability columns often contain only true/false/null.
          * Validate and reserve complete blocks before writing any cells;
          * neither a reference nor an indirect/other value enters the run. */
-        ZEND_STATIC_ASSERT(IS_NULL + 1 == IS_FALSE && IS_FALSE + 1 == IS_TRUE,
-            "null and Boolean tags must be contiguous");
         while (end - p >= 64) {
             size_t bytes = 0;
             unsigned i = 0;
             for (; i < 64; i++) {
                 uint8_t type = Z_TYPE_P(p + i);
-                if (type < IS_NULL || type > IS_TRUE) break;
+                if (type != IS_NULL && type != IS_FALSE && type != IS_TRUE) break;
                 bytes += type == IS_FALSE ? 6 : 5; /* comma + literal */
             }
             if (i != 64) break;
