@@ -665,7 +665,8 @@ oom:
 /* Reads and closes stream. Resource references and NO_FCLOSE do not block
  * pclose(), so stream destruction is deferred during read callbacks until
  * the owned close here; a callback bailout closes the stream and re-raises. */
-static zend_string *fastjson_read_and_close_stream(php_stream *stream, bool *read_failed)
+static zend_string *fastjson_read_and_close_stream(php_stream *stream, bool *read_failed,
+                                                    const fastjson_error_state *operation_err)
 {
     struct { zend_string *contents; } r = { NULL };
     stream->in_free = 1;
@@ -679,8 +680,19 @@ static zend_string *fastjson_read_and_close_stream(php_stream *stream, bool *rea
     } zend_end_try();
     stream->flags = (stream->flags & ~PHP_STREAM_FLAG_NO_FCLOSE) | no_fclose;
     stream->in_free = 0;
-    php_stream_close(stream);
+    zend_try {
+        php_stream_close(stream);
+    } zend_catch {
+        bailed = true;
+    } zend_end_try();
+    /* Wrapper reads, filters and close callbacks can re-enter fastjson.
+     * Keep the outer operation state even when a deferred OOM prevents
+     * parsing or the callback bails out. */
+    fastjson_restore_error_state(operation_err);
     if (bailed) {
+        if (r.contents != NULL) {
+            zend_string_release(r.contents);
+        }
         zend_bailout();
     }
     return r.contents;
@@ -787,8 +799,14 @@ PHP_FUNCTION(fastjson_file_decode)
         : (bool)assoc;
 
     php_stream_context *context = php_stream_context_from_zval(NULL, 0);
-    php_stream *stream = php_stream_open_wrapper_ex(path, "rb", 0, NULL,
-                                                    context);
+    php_stream *stream = NULL;
+    zend_try {
+        stream = php_stream_open_wrapper_ex(path, "rb", 0, NULL, context);
+    } zend_catch {
+        fastjson_restore_error_state(&operation_err);
+        zend_bailout();
+    } zend_end_try();
+    fastjson_restore_error_state(&operation_err);
     if (stream == NULL) {
         if (EG(exception)) {
             fastjson_restore_error_state(throw_mode ? &saved_err : &operation_err);
@@ -849,7 +867,7 @@ PHP_FUNCTION(fastjson_file_decode)
         if (php_stream_rewind(stream) == 0) {
             bool retry_failed = false;
             zend_string *contents = fastjson_read_and_close_stream(
-                stream, &retry_failed);
+                stream, &retry_failed, &operation_err);
             if (retry_failed) {
                 zend_string_release(contents);
                 if (!fastjson_oom_pending()) {
@@ -885,7 +903,7 @@ PHP_FUNCTION(fastjson_file_decode)
     }
 
     bool read_failed = false;
-    zend_string *contents = fastjson_read_and_close_stream(stream, &read_failed);
+    zend_string *contents = fastjson_read_and_close_stream(stream, &read_failed, &operation_err);
     if (EG(exception)) {
         zend_string_release(contents);
         fastjson_restore_error_state(throw_mode ? &saved_err : &operation_err);
