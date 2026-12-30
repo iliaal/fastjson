@@ -768,6 +768,23 @@ static char *fastjson_read_regular_padded(php_stream *stream, size_t size_hint,
     return buf;
 }
 
+/* Keep the bailout boundary separate from PHP argument parsing: the
+ * wrapper may re-enter fastjson, but must not clobber caller locals. */
+static php_stream *fastjson_open_decode_stream(const char *path,
+                                               php_stream_context *context,
+                                               const fastjson_error_state *operation_err)
+{
+    php_stream *stream = NULL;
+    zend_try {
+        stream = php_stream_open_wrapper_ex(path, "rb", 0, NULL, context);
+    } zend_catch {
+        fastjson_restore_error_state(operation_err);
+        zend_bailout();
+    } zend_end_try();
+    fastjson_restore_error_state(operation_err);
+    return stream;
+}
+
 PHP_FUNCTION(fastjson_file_decode)
 {
     char *path;
@@ -799,14 +816,7 @@ PHP_FUNCTION(fastjson_file_decode)
         : (bool)assoc;
 
     php_stream_context *context = php_stream_context_from_zval(NULL, 0);
-    php_stream *stream = NULL;
-    zend_try {
-        stream = php_stream_open_wrapper_ex(path, "rb", 0, NULL, context);
-    } zend_catch {
-        fastjson_restore_error_state(&operation_err);
-        zend_bailout();
-    } zend_end_try();
-    fastjson_restore_error_state(&operation_err);
+    php_stream *stream = fastjson_open_decode_stream(path, context, &operation_err);
     if (stream == NULL) {
         if (EG(exception)) {
             fastjson_restore_error_state(throw_mode ? &saved_err : &operation_err);
