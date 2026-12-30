@@ -7,7 +7,7 @@
  * FrankenPHP the whole server process dies. Each case must instead end in the
  * ordinary memory-limit fatal error. Engines that bail out at the limit
  * produce the same output. */
-function memory_limit_child(string $code): void
+function memory_limit_child(string $code, int $limitMiB = 64, string $expectedOutput = ""): void
 {
     $module = null;
     foreach (file('/proc/self/maps', FILE_IGNORE_NEW_LINES) as $mapping) {
@@ -25,7 +25,7 @@ function memory_limit_child(string $code): void
     $command = [
         '/usr/bin/env', 'USE_ZEND_ALLOC=1', 'USE_TRACKED_ALLOC=0',
         PHP_BINARY, '-n', '-d', "extension={$module}",
-        '-d', 'memory_limit=64M', '-r', $code,
+        '-d', "memory_limit={$limitMiB}M", '-r', $code,
     ];
     $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
     $output = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
@@ -33,7 +33,8 @@ function memory_limit_child(string $code): void
     fclose($pipes[2]);
     $status = proc_close($process);
     $ok = $status === 255
-        && str_contains($output, 'Allowed memory size of 67108864 bytes exhausted')
+        && str_contains($output, 'Allowed memory size of ' . ($limitMiB << 20) . ' bytes exhausted')
+        && str_contains($output, $expectedOutput)
         && str_contains($output, 'shutdown ran')
         && !str_contains($output, 'Hard memory limit')
         && !str_contains($output, 'caught');
