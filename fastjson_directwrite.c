@@ -971,6 +971,49 @@ static zend_never_inline bool dw_emit_array(fastjson_dw_ctx *ctx, HashTable *ht,
         zval *p = ht->arPacked;
         zval *end = p + ht->nNumUsed;
         bool first = true;
+#if FASTJSON_HAVE_NATIVE_STACK_LIMIT
+        /* Packed availability columns often contain only true/false/null.
+         * Validate and reserve complete blocks before writing any cells;
+         * neither a reference nor an indirect/other value enters the run. */
+        while (end - p >= 64) {
+            size_t bytes = 0;
+            unsigned i = 0;
+            for (; i < 64; i++) {
+                uint8_t type = Z_TYPE_P(p + i);
+                if (type != IS_NULL && type != IS_FALSE && type != IS_TRUE) break;
+                bytes += type == IS_FALSE ? 6 : 5; /* comma + literal */
+            }
+            if (i != 64) break;
+            if (UNEXPECTED(fastjson_oom_pending())) {
+                ctx->hard_error = true;
+                ctx->discard_aborted = true;
+                return dw_array_fail(ctx, ht, (uint32_t)(p - ht->arPacked),
+                                     child_depth, true, need_recursion_guard);
+            }
+            smart_str_alloc(&ctx->buf, bytes - first, 0);
+            if (UNEXPECTED(fastjson_oom_pending())) {
+                ctx->hard_error = true;
+                ctx->discard_aborted = true;
+                return dw_array_fail(ctx, ht, (uint32_t)(p - ht->arPacked),
+                                     child_depth, true, need_recursion_guard);
+            }
+            char *out = ZSTR_VAL(ctx->buf.s) + ZSTR_LEN(ctx->buf.s);
+            for (i = 0; i < 64; i++) {
+                if (!first) *out++ = ',';
+                uint8_t type = Z_TYPE_P(p + i);
+                if (type == IS_FALSE) {
+                    memcpy(out, "false", 5);
+                    out += 5;
+                } else {
+                    memcpy(out, type == IS_TRUE ? "true" : "null", 4);
+                    out += 4;
+                }
+                first = false;
+            }
+            ZSTR_LEN(ctx->buf.s) = (size_t)(out - ZSTR_VAL(ctx->buf.s));
+            p += 64;
+        }
+#endif
         for (; p < end; p++) {
             if (UNEXPECTED(Z_TYPE_P(p) == IS_UNDEF)) continue;
             zval *item = p;

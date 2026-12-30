@@ -8,6 +8,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Performance
 
+- Compact packed PHP arrays on PHP 8.3+ builds with Zend's native stack-limit
+  checks reserve and write complete 64-cell prefixes of direct null/Boolean
+  values at once in `fastjson_encode()`, `fastjson_file_encode()`, and
+  `fastjson_pointer_set()` replacement encoding. References, holes, other
+  values, short tails, and pretty/object output keep the existing path.
+  Encoding 65,536 generated availability flags used 21.9% less CPU (25.0%
+  with occasional nulls), and a record wrapping flags with every fifth entry null used 21.9% less
+  (median paired reductions across seven alternating process pairs, PHP
+  8.4.28, AMD EPYC 9V74 Linux x86-64). Integer and mixed-string controls
+  showed no reliable gain; output and error handling are unchanged.
+
 - Flat decoded arrays with at least 16 elements use the direct packed-fill loop when each of their first four values is null, Boolean, or numeric (including mixtures), in `fastjson_decode()`, `fastjson_file_decode()`, `fastjson_pointer_get()`, and `fastjson_merge_patch()`. Decoding 65,536 generated availability flags with occasional nulls took 0.782 ms instead of 1.037 ms of CPU time (24.6% less), and nullable integer offsets took 1.453 ms instead of 1.722 ms (15.6% less), on PHP 8.4.28, AMD EPYC 9V74 Linux x86-64 (median of five process medians). Previously optimized numeric-only and string-only controls showed no consistent gain. Decoded values and trailing repeated-string sharing are preserved.
 - `fastjson_decode()`, `fastjson_file_decode()`, `fastjson_pointer_get()`, and `fastjson_merge_patch()` reuse equal 4–128-byte string values from a preceding sibling when the input is eligible for the existing key cache (at least 4 KiB) and neither UTF-8 repair flag is set. Decoding 8,192 generated shipment records with recurring warehouse, service, status and carrier labels used 11,067,392 instead of 12,853,064 bytes of incremental peak PHP memory as arrays, and 11,517,952 instead of 13,303,624 as objects (PHP 8.4.28, AMD EPYC 9V74 Linux x86-64). Unique-label controls used unchanged memory; timing was noisy, with the unique-object control showing a higher median CPU time (13% in one series). Decoded values are unchanged.
 
