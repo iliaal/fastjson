@@ -1,5 +1,5 @@
 --TEST--
-fastjson_encode() and fastjson_pointer_set() results do not keep unused buffer capacity
+fastjson_encode() and fastjson_pointer_set() results do not keep whole unused buffer pages
 --EXTENSIONS--
 fastjson
 --SKIPIF--
@@ -10,18 +10,19 @@ if (getenv('USE_ZEND_ALLOC') === '0' && !getenv('USE_TRACKED_ALLOC')) {
 ?>
 --FILE--
 <?php
-/* An output buffer grows by whole 4 KiB pages past its first slot of 256
- * bytes. A result may hold that slot, or what a plain string of its length
- * takes, and nothing more. */
+/* An output buffer starts in a 256-byte slot and then grows by whole 4 KiB
+ * pages. A result may keep that slot, or the pages its own length needs,
+ * and nothing more: pages its last reservation did not use are given back. */
 $checked = 0;
-function check(string $what, callable $call, string $want): void
+function pages(int $len): int
+{
+    return ($len + 25 + 4095) & ~4095;
+}
+function check(string $what, callable $call, string $want, bool $exact = false): void
 {
     global $checked;
     $len = strlen($want);
-    $before = memory_get_usage();
-    $plain = str_repeat('x', $len);
-    $limit = max(256, memory_get_usage() - $before);
-    unset($plain);
+    $limit = $len <= 231 ? 4096 : pages($len);
     $before = memory_get_usage();
     $got = $call();
     $used = memory_get_usage() - $before;
@@ -29,37 +30,50 @@ function check(string $what, callable $call, string $want): void
     if ($got !== $want) {
         echo "$what: wrong output for $len bytes\n";
     }
-    if ($used > $limit) {
+    if ($used > $limit || ($exact && $used !== $limit)) {
         echo "$what: $len bytes of output hold $used, not $limit\n";
     }
 }
 
-/* Every length around the first slot, the largest small slot and one and two
- * pages. */
-foreach ([[2, 700], [3030, 3090], [4040, 4110], [8130, 8210]] as [$from, $to]) {
+/* Every length around the first slot, the largest small slot, the first
+ * page edges and the last page edge of a run below 2 MiB. */
+$ranges = [[2, 700], [3030, 3090], [4040, 4110], [8130, 8210], [12250, 12300],
+           [2088900, 2088980]];
+foreach ($ranges as [$from, $to]) {
     for ($len = $from; $len <= $to; $len++) {
         $value = str_repeat('a', $len - 2);
         check('encode', fn() => fastjson_encode($value), "\"$value\"");
         if ($len >= 8) {
             $value = str_repeat('a', $len - 8);
             check('set', fn() => fastjson_pointer_set('{"k":1}', '/k', $value),
-                "{\"k\":\"$value\"}");
+                "{\"k\":\"$value\"}", $len > 231);
         }
     }
 }
 
-/* Escapes reserve room for the worst case, more than these 218 bytes. */
+/* Escapes reserve room for the worst case, which past one page leaves whole
+ * pages unused. */
 $value = str_repeat("\u{e9}", 36);
-check('escapes', fn() => fastjson_encode($value), json_encode($value));
+check('short escapes', fn() => fastjson_encode($value), json_encode($value));
+$value = str_repeat("caf\u{e9} \u{65e5}\u{672c} ", 5000);
+check('unicode', fn() => fastjson_encode($value), json_encode($value), true);
+check('unescaped', fn() => fastjson_encode($value, JSON_UNESCAPED_UNICODE),
+    json_encode($value, JSON_UNESCAPED_UNICODE), true);
+$value = str_repeat("line \"q\"\n\\path/", 5000);
+check('escapes', fn() => fastjson_encode($value), json_encode($value), true);
+$flags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
+check('hex', fn() => fastjson_encode($value, $flags), json_encode($value, $flags), true);
 
-$rows = array_fill(0, 20, ['id' => 7, 'name' => 'widget', 'tags' => [1.5, null, true]]);
+$rows = array_fill(0, 2000, ['id' => 7, 'name' => 'widget', 'tags' => [1.5, null, true]]);
 check('rows', fn() => fastjson_encode($rows), json_encode($rows));
 check('pretty', fn() => fastjson_encode($rows, JSON_PRETTY_PRINT),
-    json_encode($rows, JSON_PRETTY_PRINT));
+    json_encode($rows, JSON_PRETTY_PRINT), true);
 
 /* Replacing the whole document returns the encoded value itself, and other
  * edits start from a buffer of the document's size. */
 check('root', fn() => fastjson_pointer_set('[]', '', $rows), json_encode($rows));
+$doc = json_encode(['rows' => $rows, 'n' => 1]);
+check('shrink', fn() => fastjson_pointer_set($doc, '/rows', []), '{"rows":[],"n":1}');
 $spaced = '{"k":' . str_repeat(' ', 3000000) . '1}';
 check('spaced', fn() => fastjson_pointer_set($spaced, '/k', 2), '{"k":2}');
 
@@ -72,4 +86,4 @@ echo "checked $checked\n";
 ?>
 --EXPECT--
 float(12345)
-checked 1823
+checked 2092
