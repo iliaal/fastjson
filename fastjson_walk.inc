@@ -183,6 +183,12 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
                 if (grouped || alternating) {
                     zend_string *last = NULL; /* borrowed from the packed output */
                     zend_string *previous = NULL;
+                    /* The sampled width predicts the cache, not the whole
+                     * column. Retain the generic walk's immediate predictor
+                     * for other widths and the first value of a sibling. */
+                    zval adjacent;
+                    ZVAL_UNDEF(&adjacent);
+                    fj_like_first_item(like, &adjacent);
                     bool fill_ok = true;
                     ZEND_HASH_FILL_PACKED(Z_ARRVAL_P(out)) {
                         for (size_t i = 0; i < n; i++) {
@@ -192,24 +198,28 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
                             }
                             yyjson_val *item = first + i;
                             zval child;
-                            if (yyjson_is_str(item) && yyjson_get_len(item) == width) {
-                                const char *bytes = yyjson_get_str(item);
-                                if (last != NULL && memcmp(ZSTR_VAL(last), bytes, width) == 0) {
-                                    ZVAL_STR_COPY(&child, last);
-                                } else if (previous != NULL
-                                        && memcmp(ZSTR_VAL(previous), bytes, width) == 0) {
-                                    ZVAL_STR_COPY(&child, previous);
-                                } else {
-                                    if (alternating) previous = last;
-                                    last = zend_string_init(bytes, width, 0);
-                                    ZVAL_STR(&child, last);
+                            bool sampled_width = yyjson_is_str(item)
+                                && yyjson_get_len(item) == width;
+                            if (sampled_width && last != NULL
+                                    && memcmp(ZSTR_VAL(last), yyjson_get_str(item), width) == 0) {
+                                ZVAL_STR_COPY(&child, last);
+                            } else if (sampled_width && previous != NULL
+                                    && memcmp(ZSTR_VAL(previous), yyjson_get_str(item), width) == 0) {
+                                ZVAL_STR_COPY(&child, previous);
+                            } else {
+                                if (UNEXPECTED(!FJ_WALK_LEAF_NAME(wctx, item,
+                                                                   remaining_depth - 1,
+                                                                   &adjacent, &child))) {
+                                    zval_ptr_dtor(&child);
+                                    fill_ok = false;
+                                    break;
                                 }
-                            } else if (UNEXPECTED(!FJ_WALK_LEAF_NAME(wctx, item,
-                                                               remaining_depth - 1, NULL, &child))) {
-                                zval_ptr_dtor(&child);
-                                fill_ok = false;
-                                break;
+                                if (sampled_width) {
+                                    if (alternating) previous = last;
+                                    last = Z_STR(child);
+                                }
                             }
+                            ZVAL_COPY_VALUE(&adjacent, &child);
                             ZEND_HASH_FILL_ADD(&child);
                         }
                     } ZEND_HASH_FILL_END();
