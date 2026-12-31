@@ -12,6 +12,7 @@ class RewindDecodeFilter extends php_user_filter {
     public static $events = [];
     public static $throwPhase;
     public static $releaseStream = false;
+    public static $releasedStreamId;
 
     public function filter($in, $out, &$consumed, $closing): int {
         $phase = $closing ? 'flush' : 'rewind';
@@ -21,7 +22,9 @@ class RewindDecodeFilter extends php_user_filter {
             throw new RuntimeException($phase);
         }
         if (!$closing && self::$releaseStream) {
-            // pclose() bypasses the filter's NO_FCLOSE flag.
+            // Older PHP versions bypass NO_FCLOSE for pclose(); newer ones
+            // refuse with a version-specific warning. Keep the same probe.
+            self::$releasedStreamId = get_resource_id($this->stream);
             pclose($this->stream);
             self::$events[] = 'released';
         }
@@ -51,8 +54,21 @@ function rewind_result($path, $flags, $warning = null) {
     } finally {
         $output = ob_get_clean();
     }
-    $pattern = $warning === null ? '\A\z' : '\A\r?\nWarning: fastjson_file_decode\(\): '
-        . preg_quote($warning, '~') . ' in ' . preg_quote(__FILE__, '~') . ' on line [0-9]+\r?\n\z';
+    $warningFunction = 'fastjson_file_decode';
+    if (RewindDecodeFilter::$releaseStream) {
+        // php-src added the NO_FCLOSE check to pclose in 8.4.29, 8.5.14
+        // and 8.6.1; the 8.4 wording includes the actual resource ID.
+        $warningFunction = 'pclose';
+        if (PHP_VERSION_ID >= 80429 && PHP_VERSION_ID < 80500) {
+            $warning = RewindDecodeFilter::$releasedStreamId . ' is not a valid stream resource';
+        } elseif ((PHP_VERSION_ID >= 80514 && PHP_VERSION_ID < 80600)
+            || PHP_VERSION_ID >= 80601) {
+            $warning = 'cannot close the provided stream, as it must not be manually closed';
+        }
+    }
+    $pattern = $warning === null ? '\A\z' : '\A\r?\nWarning: '
+        . preg_quote($warningFunction, '~') . '\(\): ' . preg_quote($warning, '~')
+        . ' in ' . preg_quote(__FILE__, '~') . ' on line [0-9]+\r?\n\z';
     if (!preg_match('~' . $pattern . '~', $output)) {
         echo "FAIL unexpected warning output\n";
         var_dump($warning, $output);
