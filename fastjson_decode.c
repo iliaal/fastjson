@@ -662,6 +662,68 @@ oom:
     return ZSTR_EMPTY_ALLOC();
 }
 
+/* A write filter can invoke callbacks even when closing a read-only file.
+ * Return a caught bailout to the caller so it can release owned buffers. */
+static bool fastjson_close_decode_stream(php_stream *stream,
+                                         const fastjson_error_state *operation_err)
+{
+    volatile bool bailed = false;
+    zend_try {
+        php_stream_close(stream);
+    } zend_catch {
+        bailed = true;
+    } zend_end_try();
+    fastjson_restore_error_state(operation_err);
+    return bailed;
+}
+
+static bool fastjson_close_regular_decode_stream(php_stream *stream,
+                                                 const fastjson_error_state *operation_err,
+                                                 yyjson_doc *doc, char *buf)
+{
+    bool bailed = false;
+    if (stream->writefilters.head != NULL) {
+        bailed = fastjson_close_decode_stream(stream, operation_err);
+    } else {
+        php_stream_close(stream);
+    }
+    if (UNEXPECTED(bailed || EG(exception) || fastjson_oom_pending())) {
+        if (doc != NULL) yyjson_doc_free(doc);
+        if (buf != NULL) efree(buf);
+        if (bailed) zend_bailout();
+        return false;
+    }
+    return true;
+}
+
+/* A rewind flushes write filters before seeking. Defer stream destruction
+ * during the callback just as for filtered read callbacks. */
+static int fastjson_rewind_decode_stream(php_stream *stream,
+                                         const fastjson_error_state *operation_err)
+{
+    if (stream->writefilters.head == NULL) {
+        return php_stream_rewind(stream);
+    }
+    volatile int result = -1;
+    volatile bool bailed = false;
+    stream->in_free = 1;
+    uint32_t no_fclose = stream->flags & PHP_STREAM_FLAG_NO_FCLOSE;
+    stream->flags |= PHP_STREAM_FLAG_NO_FCLOSE;
+    zend_try {
+        result = php_stream_rewind(stream);
+    } zend_catch {
+        bailed = true;
+    } zend_end_try();
+    stream->flags = (stream->flags & ~PHP_STREAM_FLAG_NO_FCLOSE) | no_fclose;
+    stream->in_free = 0;
+    fastjson_restore_error_state(operation_err);
+    if (bailed) {
+        fastjson_close_decode_stream(stream, operation_err);
+        zend_bailout();
+    }
+    return result;
+}
+
 /* Reads and closes stream. Resource references and NO_FCLOSE do not block
  * pclose(), so stream destruction is deferred during read callbacks until
  * the owned close here; a callback bailout closes the stream and re-raises. */
@@ -680,25 +742,19 @@ static zend_string *fastjson_read_and_close_stream(php_stream *stream, bool *rea
     } zend_end_try();
     stream->flags = (stream->flags & ~PHP_STREAM_FLAG_NO_FCLOSE) | no_fclose;
     stream->in_free = 0;
-    zend_try {
-        php_stream_close(stream);
-    } zend_catch {
-        bailed = true;
-    } zend_end_try();
-    /* Wrapper reads, filters and close callbacks can re-enter fastjson.
-     * Keep the outer operation state even when a deferred OOM prevents
-     * parsing or the callback bails out. */
-    fastjson_restore_error_state(operation_err);
-    if (bailed) {
+    if (fastjson_close_decode_stream(stream, operation_err) || bailed) {
         if (r.contents != NULL) {
             zend_string_release(r.contents);
         }
         zend_bailout();
     }
+    if (UNEXPECTED(fastjson_oom_pending())) {
+        *read_failed = true;
+    }
     return r.contents;
 }
 
-/* Zero-copy INSITU reader for regular unfiltered stdio files. Returns a
+/* Zero-copy INSITU reader for regular stdio files without read filters. Returns a
  * YYJSON_PADDING_SIZE-padded emalloc buffer (caller frees), or NULL on I/O
  * error (*read_failed = true). Keeps `stream` open so the rare parse-error /
  * overflow-retry path can rewind and recover exact pre-INSITU bytes. */
@@ -827,8 +883,9 @@ PHP_FUNCTION(fastjson_file_decode)
         RETURN_NULL();
     }
 
-    /* Zero-copy INSITU fast path for regular unfiltered stdio files: avoids
-     * yyjson's full-file copy, halving peak memory on large files. */
+    /* Zero-copy INSITU path for regular stdio files without read filters:
+     * avoids yyjson's full-file copy. Write-side filters do not change the
+     * bytes read, but can execute callbacks on rewind and close. */
     php_stream_statbuf ssb;
     if (php_stream_is(stream, PHP_STREAM_IS_STDIO)
             && stream->readfilters.head == NULL
@@ -841,9 +898,9 @@ PHP_FUNCTION(fastjson_file_decode)
         char *buf = fastjson_read_regular_padded(
             stream, (size_t)ssb.sb.st_size, &len, &read_failed);
         if (UNEXPECTED(read_failed || buf == NULL)) {
-            php_stream_close(stream);
             if (buf != NULL) efree(buf);
-            if (UNEXPECTED(fastjson_oom_pending())) {
+            if (!fastjson_close_regular_decode_stream(stream, &operation_err, NULL, NULL)) {
+                if (EG(exception)) RETURN_THROWS();
                 RETURN_NULL();
             }
             fastjson_set_error_code(FASTJSON_ERROR_SYNTAX,
@@ -856,7 +913,10 @@ PHP_FUNCTION(fastjson_file_decode)
         yyjson_doc *doc = yyjson_read_opts(buf, len, yflags,
                                            &fastjson_php_alc, &err);
         if (EXPECTED(doc != NULL)) {
-            php_stream_close(stream);
+            if (!fastjson_close_regular_decode_stream(stream, &operation_err, doc, buf)) {
+                if (EG(exception)) RETURN_THROWS();
+                RETURN_NULL();
+            }
             /* doc points strings directly into buf; keep buf alive until
              * fastjson_finish_decode frees doc. */
             fastjson_finish_decode(doc, use_assoc, depth, flags, throw_mode,
@@ -871,13 +931,25 @@ PHP_FUNCTION(fastjson_file_decode)
          * place, so rewind and re-read clean bytes for exact retry/location. */
         efree(buf);
         if (UNEXPECTED(fastjson_oom_pending())) {
-            php_stream_close(stream);
+            fastjson_close_regular_decode_stream(stream, &operation_err, NULL, NULL);
+            if (EG(exception)) RETURN_THROWS();
             RETURN_NULL();
         }
-        if (php_stream_rewind(stream) == 0) {
+        int rewind_result = fastjson_rewind_decode_stream(stream, &operation_err);
+        if (UNEXPECTED(EG(exception) || fastjson_oom_pending())) {
+            fastjson_close_regular_decode_stream(stream, &operation_err, NULL, NULL);
+            if (EG(exception)) RETURN_THROWS();
+            RETURN_NULL();
+        }
+        if (rewind_result == 0) {
             bool retry_failed = false;
             zend_string *contents = fastjson_read_and_close_stream(
                 stream, &retry_failed, &operation_err);
+            if (EG(exception)) {
+                zend_string_release(contents);
+                fastjson_restore_error_state(throw_mode ? &saved_err : &operation_err);
+                RETURN_THROWS();
+            }
             if (retry_failed) {
                 zend_string_release(contents);
                 if (!fastjson_oom_pending()) {
@@ -903,7 +975,10 @@ PHP_FUNCTION(fastjson_file_decode)
             }
             return;
         }
-        php_stream_close(stream);
+        if (!fastjson_close_regular_decode_stream(stream, &operation_err, NULL, NULL)) {
+            if (EG(exception)) RETURN_THROWS();
+            RETURN_NULL();
+        }
         if (throw_mode) {
             fastjson_throw_read_error(&err, &saved_err);
             RETURN_THROWS();
