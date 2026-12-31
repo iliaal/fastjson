@@ -15,6 +15,7 @@ awk -v dest="$work_dir" '
     active && /^[[:space:]]*fi[[:space:]]*$/ { active = 0 }
     END { if (active || count != 4) exit 1 }
 ' "$SCRIPT_DIR/../.github/workflows/tests.yml" \
+  "$SCRIPT_DIR/../.github/workflows/macos.yml" \
   "$SCRIPT_DIR/../.github/workflows/release-linux-build.yml"
 
 cd "$work_dir"
