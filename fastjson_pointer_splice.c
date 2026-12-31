@@ -1241,8 +1241,7 @@ zend_string *fastjson_imut_pointer_set_write(yyjson_val *root,
         }
     }
 
-    smart_str_0(&ctx.buf);
-    return ctx.buf.s;
+    return fastjson_finish_output(&ctx.buf);
 }
 
 bool fastjson_hex_escape_needed(const char *s, size_t len, zend_long flags)

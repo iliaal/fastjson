@@ -107,6 +107,18 @@ static zend_always_inline bool fastjson_string_wants_sized_writer(
  * (SMART_STR_START_LEN = 256 - 24 - 1 = 231 B); 256 would jump directly to a 4 KiB page. */
 #define FASTJSON_SMART_STR_INIT_CAP 224
 
+/* Terminate finished output and give back the capacity it did not use: past
+ * its first slot of 256 bytes a smart_str grows by whole 4 KiB pages. Output
+ * still in that slot is returned as is, which saves short results a copy. */
+static zend_always_inline zend_string *fastjson_finish_output(smart_str *buf)
+{
+    smart_str_0(buf);
+    if (buf->a < 256) {
+        return buf->s;
+    }
+    return zend_string_realloc(buf->s, ZSTR_LEN(buf->s), 0);
+}
+
 /* Start a new line of pretty output: an optional ',' after the previous item,
  * '\n', the indentation, and the closing bracket unless close is 0. Levels up
  * to 11 copy a fixed 16 or 48 bytes, which costs less than the exact length. */
