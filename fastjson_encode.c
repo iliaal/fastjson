@@ -105,6 +105,36 @@ PHP_FUNCTION(fastjson_encode)
     RETURN_STR(zs);
 }
 
+/* Stream open can invoke a user wrapper or a filter constructor. Release the
+ * already encoded bytes and restore the outer state if the callback bails. */
+static php_stream *fastjson_open_encode_stream(const char *path,
+                                               php_stream_context *context,
+                                               zend_string *zs,
+                                               const fastjson_error_state *operation_err)
+{
+    php_stream *stream = NULL;
+    zend_try {
+        stream = php_stream_open_wrapper_ex(path, "wb", 0, NULL, context);
+    } zend_catch {
+        zend_string_release(zs);
+        fastjson_restore_error_state(operation_err);
+        zend_bailout();
+    } zend_end_try();
+    return stream;
+}
+
+/* Closing can call a wrapper or flush a filter, even after a write bailout. */
+static int fastjson_close_encode_stream(php_stream *stream, volatile bool *bailed)
+{
+    volatile int result = -1;
+    zend_try {
+        result = php_stream_close(stream);
+    } zend_catch {
+        *bailed = true;
+    } zend_end_try();
+    return result;
+}
+
 PHP_FUNCTION(fastjson_file_encode)
 {
     char *path;
@@ -145,8 +175,8 @@ PHP_FUNCTION(fastjson_file_encode)
     /* Omit REPORT_ERRORS; open_basedir warnings still come from the wrapper.
      * I/O failures return false and set last_error without a JsonException. */
     php_stream_context *context = php_stream_context_from_zval(NULL, 0);
-    php_stream *stream = php_stream_open_wrapper_ex(path, "wb", 0, NULL,
-                                                    context);
+    const fastjson_error_state *operation_err = throw_mode ? &saved_err : &encode_err;
+    php_stream *stream = fastjson_open_encode_stream(path, context, zs, operation_err);
     if (stream == NULL) {
         zend_string_release(zs);
         /* A userspace stream wrapper's open() may have thrown; propagate
@@ -206,9 +236,13 @@ PHP_FUNCTION(fastjson_file_encode)
     } zend_end_try();
     stream->flags = (stream->flags & ~PHP_STREAM_FLAG_NO_FCLOSE) | no_fclose;
     stream->in_free = 0;
-    int close_res = php_stream_close(stream);
+    if (bailed) {
+        fastjson_restore_error_state(operation_err);
+    }
+    int close_res = fastjson_close_encode_stream(stream, &bailed);
     zend_string_release(zs);
     if (bailed) {
+        fastjson_restore_error_state(operation_err);
         zend_bailout();
     }
     if (EG(exception)) {
