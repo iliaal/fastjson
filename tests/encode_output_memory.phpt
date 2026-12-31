@@ -23,6 +23,9 @@ function check(string $what, callable $call, string $want, bool $exact = false):
     global $checked;
     $len = strlen($want);
     $limit = $len <= 231 ? 4096 : pages($len);
+    /* Without the Zend allocator a result holds the bytes asked for, so
+     * only the limit applies. */
+    $exact = $exact && getenv('USE_ZEND_ALLOC') !== '0';
     $before = memory_get_usage();
     $got = $call();
     $used = memory_get_usage() - $before;
