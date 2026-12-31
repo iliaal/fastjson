@@ -154,18 +154,32 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
 #if !FJ_WALK_SANITIZE
         /* Sample a grouped or alternating column before using result-owned
          * strings. Flat layout is required for direct element addresses. */
-        if (n >= 16 && yyjson_is_str(first) && yyjson_is_str(first + 1)
+        if (n >= 16
+                && (yyjson_is_str(first) || yyjson_is_str(first + 1))
                 && unsafe_yyjson_arr_is_flat(val)) {
-            size_t width = yyjson_get_len(first);
-            if (width >= 4 && width <= 128 && yyjson_get_len(first + 1) == width) {
-                const char *a = yyjson_get_str(first);
-                const char *b = yyjson_get_str(first + 1);
+            /* Missing readings do not disprove a repeated string pattern.
+             * Sample at most eight cells, stopping at any other type. */
+            /* yyjson_get_len(NULL) is zero, so missing sample cells
+             * cannot pass the nonzero width checks below. */
+            yyjson_val *sample[4] = {NULL};
+            size_t sampled = 0;
+            for (size_t i = 0; i < 8 && sampled < 4; i++) {
+                yyjson_val *item = first + i;
+                if (yyjson_is_str(item)) {
+                    sample[sampled++] = item;
+                } else if (!yyjson_is_null(item)) {
+                    break;
+                }
+            }
+            size_t width = yyjson_get_len(sample[0]);
+            if (width >= 4 && width <= 128 && yyjson_get_len(sample[1]) == width) {
+                const char *a = yyjson_get_str(sample[0]);
+                const char *b = yyjson_get_str(sample[1]);
                 bool grouped = memcmp(a, b, width) == 0;
                 bool alternating = !grouped
-                    && yyjson_is_str(first + 2) && yyjson_is_str(first + 3)
-                    && yyjson_get_len(first + 2) == width && yyjson_get_len(first + 3) == width
-                    && memcmp(a, yyjson_get_str(first + 2), width) == 0
-                    && memcmp(b, yyjson_get_str(first + 3), width) == 0;
+                    && yyjson_get_len(sample[2]) == width && yyjson_get_len(sample[3]) == width
+                    && memcmp(a, yyjson_get_str(sample[2]), width) == 0
+                    && memcmp(b, yyjson_get_str(sample[3]), width) == 0;
                 if (grouped || alternating) {
                     zend_string *last = NULL; /* borrowed from the packed output */
                     zend_string *previous = NULL;
