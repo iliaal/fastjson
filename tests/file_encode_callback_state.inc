@@ -7,7 +7,7 @@ final class EncodeCallbackState {
     public static string $action;
     public static array $expected;
     public static int $hits = 0;
-    public static bool $cleanupState = true;
+    public static ?bool $cleanupState = null;
     public static string $written = '';
 
     public static function hit(string $phase): void {
@@ -32,8 +32,11 @@ final class EncodeCallbackState {
         self::hit('flush');
         return true;
     }
+    public static function cleanupRequired(): bool {
+        return self::$action === 'fatal' && in_array(self::$phase, ['write', 'flush', 'filter-write'], true);
+    }
     public function stream_close(): void {
-        if (self::$action === 'fatal' && in_array(self::$phase, ['write', 'flush', 'filter-write'], true)) {
+        if (self::cleanupRequired()) {
             self::$cleanupState = fastjson_last_error_info() === self::$expected;
         }
         self::hit('close');
@@ -71,8 +74,12 @@ $throw = ($flags & JSON_THROW_ON_ERROR) && !($flags & JSON_PARTIAL_OUTPUT_ON_ERR
 EncodeCallbackState::$expected = $throw ? $prior : $encodeState;
 
 register_shutdown_function(static function (): void {
+    // A missing close must not look like a successful cleanup-state check.
+    $cleanup = !EncodeCallbackState::cleanupRequired() ? 'NA'
+        : (EncodeCallbackState::$cleanupState === null ? 'MISSING'
+            : (EncodeCallbackState::$cleanupState ? 'OK' : 'BAD'));
     echo 'state=', fastjson_last_error_info() === EncodeCallbackState::$expected ? 'OK' : 'BAD',
-         '; cleanup=', EncodeCallbackState::$cleanupState ? 'OK' : 'BAD',
+         '; cleanup=', $cleanup,
          '; hit=', EncodeCallbackState::$hits > 0 ? 'yes' : 'no', "\n";
 });
 $path = str_starts_with($argv[1], 'filter-')
