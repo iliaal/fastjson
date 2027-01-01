@@ -408,8 +408,7 @@ static bool FJ_WALK_NAME(const fj_walk_ctx *wctx, yyjson_val *val,
             if (UNEXPECTED(yyjson_get_tag(key) & YYJSON_RESERVED_INVALID_UNICODE)) {
                 use_key = fastjson_sanitize_utf8(kstr, klen, wctx->flags,
                                                  FJ_SAN_DECODE, &use_klen);
-                if (UNEXPECTED(fastjson_oom_pending())) {
-                    efree((char *)use_key);
+                if (UNEXPECTED(use_key == NULL)) {
                     return false;
                 }
                 key_owned = true;

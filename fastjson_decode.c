@@ -1996,6 +1996,9 @@ PHP_FUNCTION(fastjson_pointer_set)
             RETURN_THROWS();
         }
         if (UNEXPECTED(fastjson_oom_pending())) {
+            if (throw_mode) {
+                fastjson_restore_error_state(&saved_err);
+            }
             RETURN_FALSE;
         }
         if (throw_mode) {
@@ -2025,6 +2028,9 @@ PHP_FUNCTION(fastjson_pointer_set)
     if (out == NULL) {
 pointer_set_failed:
         if (UNEXPECTED(fastjson_oom_pending())) {
+            if (throw_mode) {
+                fastjson_restore_error_state(&saved_err);
+            }
             RETURN_FALSE;
         }
         if (fj_splice_dispatch_error(splice_status, throw_mode, &saved_err)) {
