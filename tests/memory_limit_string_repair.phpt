@@ -27,7 +27,9 @@ memory_limit_child('$s = str_repeat("\\xff", 1 << 20); echo "ready\n"; fastjson_
 memory_limit_child($invalid . 'fastjson_encode($s, $f);', 4, 'ready');
 /* Independent reserve failures: chunk growth, clean ASCII, prefix+tail,
  * and the two reserves of the exact-size writer for >= 8 MiB inputs. */
-memory_limit_child('$s = str_repeat("\\xff", 1 << 17); echo "ready\n"; fastjson_encode($s, JSON_INVALID_UTF8_SUBSTITUTE);', 2, 'ready');
+/* The chunked writer first reserves ~1 MiB, then expands the control
+ * bytes to 6 MiB. Leave ample room for the fixture itself but not growth. */
+memory_limit_child('$s = str_repeat("\\x01", 1 << 20); echo "ready\n"; fastjson_encode($s);', 4, 'ready');
 memory_limit_child('$s = str_repeat("a", 1 << 20); echo "ready\n"; fastjson_encode($s);', 2, 'ready');
 memory_limit_child('$s = str_repeat("a", (1 << 20) - 10) . str_repeat("\\n", 10); echo "ready\n"; fastjson_encode($s);', 2, 'ready');
 memory_limit_child('$s = str_repeat("\\xff", 8 << 20); echo "ready\n"; fastjson_encode($s, JSON_INVALID_UTF8_SUBSTITUTE);', 12, 'ready');
