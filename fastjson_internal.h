@@ -126,18 +126,22 @@ static zend_always_inline bool fastjson_string_wants_sized_writer(
  * not reach; held is the size its buffer was allocated with. Past its first
  * 256-byte slot a smart_str grows by whole pages, and its last reservation can
  * leave pages unused. A result keeps at least one page rather than moving into
- * a smaller slot, which would cost a copy. Buffers over 2 MiB go through
- * fastjson_trim_huge_output(), which never raises peak memory. */
+ * a smaller slot, which would cost a copy. Sizes count ZEND_MM_OVERHEAD, the
+ * header a debug build adds to each block, as smart_str does. Buffers over
+ * 2 MiB go through fastjson_trim_huge_output(), which never raises peak memory
+ * or needs memory past memory_limit. */
 static zend_always_inline zend_string *fastjson_trim_output(zend_string *s, size_t held)
 {
-    if (held <= ZEND_MM_MAX_SMALL_SIZE) {
+    if (held + ZEND_MM_OVERHEAD <= ZEND_MM_MAX_SMALL_SIZE) {
         return s;
     }
-    size_t need = ZEND_MM_ALIGNED_SIZE_EX(_ZSTR_STRUCT_SIZE(ZSTR_LEN(s)), ZEND_MM_PAGE_SIZE);
+    size_t need = ZEND_MM_ALIGNED_SIZE_EX(
+        _ZSTR_STRUCT_SIZE(ZSTR_LEN(s)) + ZEND_MM_OVERHEAD, ZEND_MM_PAGE_SIZE)
+        - ZEND_MM_OVERHEAD;
     if (need >= held) {
         return s;
     }
-    if (UNEXPECTED(held > ZEND_MM_MAX_LARGE_SIZE)) {
+    if (UNEXPECTED(held + ZEND_MM_OVERHEAD > ZEND_MM_MAX_LARGE_SIZE)) {
         return fastjson_trim_huge_output(s, need);
     }
     return (zend_string *) erealloc(s, need);

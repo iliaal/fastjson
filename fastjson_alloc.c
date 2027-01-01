@@ -121,22 +121,30 @@ void fastjson_small_alc_init(fastjson_small_alc *s)
  * cuts such a block in place as long as it stays over 2 MiB. Below that it
  * copies the result into a run of pages while still holding the old block,
  * and the run may take a new 2 MiB chunk. Move only results of 128 KiB or
- * less, whose copy is cheap, and only when both fit under the peaks already
- * reached, so no memory_limit that was met fails; otherwise cut the block to
- * the smallest size the engine keeps in place, which Windows cannot do. */
+ * less, whose copy is cheap, and only when a new chunk would fit under the
+ * current memory_limit, which may have been lowered since the peak, and under
+ * the peaks already reached, so no peak rises and no limit that was met fails.
+ * Otherwise cut the block to the smallest size the engine keeps in place,
+ * which Windows cannot do. */
 zend_string *fastjson_trim_huge_output(zend_string *s, size_t need)
 {
-    bool move;
-
     if (!is_zend_mm()) {
         return (zend_string *) erealloc(s, need);
     }
-    move = need <= ((size_t)128 << 10)
-        && zend_memory_usage(false) + need <= zend_memory_peak_usage(false)
-        && zend_memory_usage(true) + ZEND_MM_CHUNK_SIZE
-            <= zend_memory_peak_usage(true);
+    size_t real = zend_memory_usage(true);
+    size_t limit = (size_t) PG(memory_limit);
+    bool move = need <= ((size_t)128 << 10)
+        && real <= limit && limit - real >= ZEND_MM_CHUNK_SIZE
+        && zend_memory_usage(false) + need + ZEND_MM_OVERHEAD
+            <= zend_memory_peak_usage(false)
+        && real + ZEND_MM_CHUNK_SIZE <= zend_memory_peak_usage(true);
     if (move) {
-        return (zend_string *) erealloc(s, need);
+        /* Copy by hand: erealloc() here would count a debug build's block
+         * header twice and take a second page. */
+        zend_string *out = (zend_string *) emalloc(need);
+        memcpy(out, s, _ZSTR_STRUCT_SIZE(ZSTR_LEN(s)));
+        efree(s);
+        return out;
     }
 #ifdef ZEND_WIN32
     /* Windows cannot cut a block in place, so any other trim would copy. */

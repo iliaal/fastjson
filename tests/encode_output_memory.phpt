@@ -14,9 +14,12 @@ if (getenv('USE_ZEND_ALLOC') === '0' && !getenv('USE_TRACKED_ALLOC')) {
  * pages. A result may keep that slot, or the pages its own length needs,
  * and nothing more: pages its last reservation did not use are given back. */
 $checked = 0;
+/* A debug build adds a header of three pointers and two 32-bit line numbers
+ * to each block. */
+const OVERHEAD = PHP_DEBUG ? (PHP_INT_SIZE === 8 ? 32 : 24) : 0;
 function pages(int $len): int
 {
-    return ($len + 25 + 4095) & ~4095;
+    return ($len + 25 + OVERHEAD + 4095) & ~4095;
 }
 function check(string $what, callable $call, string $want, bool $exact = false): void
 {
