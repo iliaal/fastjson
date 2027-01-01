@@ -123,24 +123,25 @@ void fastjson_small_alc_init(fastjson_small_alc *s)
  * and the run may take a new 2 MiB chunk. Move only results of 128 KiB or
  * less, whose copy is cheap, and only when both fit under the peaks already
  * reached, so no memory_limit that was met fails; otherwise cut the block to
- * the smallest size the engine keeps in place. */
+ * the smallest size the engine keeps in place, which Windows cannot do. */
 zend_string *fastjson_trim_huge_output(zend_string *s, size_t need)
 {
+    bool move;
+
     if (!is_zend_mm()) {
         return (zend_string *) erealloc(s, need);
     }
+    move = need <= ((size_t)128 << 10)
+        && zend_memory_usage(false) + need <= zend_memory_peak_usage(false)
+        && zend_memory_usage(true) + ZEND_MM_CHUNK_SIZE
+            <= zend_memory_peak_usage(true);
+    if (move) {
+        return (zend_string *) erealloc(s, need);
+    }
 #ifdef ZEND_WIN32
-    /* Windows cannot cut a block in place either, so any trim would copy. */
-    (void)need;
+    /* Windows cannot cut a block in place, so any other trim would copy. */
     return s;
 #else
-    if (need <= ZEND_MM_MAX_LARGE_SIZE
-            && (need > ((size_t)128 << 10)
-                || zend_memory_usage(false) + need > zend_memory_peak_usage(false)
-                || zend_memory_usage(true) + ZEND_MM_CHUNK_SIZE
-                    > zend_memory_peak_usage(true))) {
-        need = ZEND_MM_MAX_LARGE_SIZE + 1;
-    }
-    return (zend_string *) erealloc(s, need);
+    return (zend_string *) erealloc(s, MAX(need, ZEND_MM_MAX_LARGE_SIZE + 1));
 #endif
 }
