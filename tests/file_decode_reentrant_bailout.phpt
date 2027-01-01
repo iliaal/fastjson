@@ -1,5 +1,5 @@
 --TEST--
-fastjson_file_decode restores error state on wrapper callback bailout
+fastjson_file_decode restores error state on wrapper and filter callback bailout
 --EXTENSIONS--
 fastjson
 --SKIPIF--
@@ -23,7 +23,7 @@ class BailoutWrapper {
     function probe($phase) {
         if ($phase === $GLOBALS['phase']) {
             fastjson_encode(INF);
-            trigger_error("wrapper bailout", E_USER_ERROR);
+            trigger_error("callback bailout", E_USER_ERROR);
         }
     }
     function stream_open($path, $mode, $options, &$openedPath) { $this->probe('open'); return true; }
@@ -32,6 +32,26 @@ class BailoutWrapper {
     function stream_close() { $this->probe('close'); }
 }
 stream_wrapper_register('fjstate', BailoutWrapper::class);
+class BailoutFilter extends php_user_filter {
+    function probe($phase) {
+        if ($phase === $GLOBALS['phase']) {
+            fastjson_encode(INF);
+            trigger_error("callback bailout", E_USER_ERROR);
+        }
+    }
+    function onCreate(): bool { $this->probe('open'); return true; }
+    function filter($in, $out, &$consumed, $closing): int {
+        while ($bucket = stream_bucket_make_writeable($in)) {
+            $consumed += $bucket->datalen;
+            stream_bucket_append($out, $bucket);
+        }
+        $this->probe('read');
+        $this->probe($closing ? 'flush' : 'rewind');
+        return PSFS_PASS_ON;
+    }
+    function onClose(): void { $this->probe('close'); }
+}
+stream_filter_register('fjbailoutfilter', BailoutFilter::class);
 fastjson_decode('null');
 $clear = fastjson_last_error_info();
 fastjson_decode("[\n!");
@@ -39,24 +59,77 @@ $prior = fastjson_last_error_info();
 register_shutdown_function(static function () use ($flags, $clear, $prior) {
     echo "shutdown=", fastjson_last_error_info() === ($flags ? $prior : $clear) ? "OK\n" : "FAIL\n";
 });
-fastjson_file_decode("fjstate://input", null, 512, $flags);
+fastjson_file_decode($path, null, 512, $flags);
 echo "returned\n";
 PHP;
-foreach (['open', 'read', 'close'] as $phase) {
-    foreach ([0, JSON_THROW_ON_ERROR] as $flags) {
-        $code = '$phase = ' . var_export($phase, true) . ';$flags = ' . $flags . ';' . $body;
-        $process = proc_open([PHP_BINARY, '-n', '-d', "extension=$module", '-r', $code],
-            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
-        $output = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
-        fclose($pipes[1]);
-        fclose($pipes[2]);
-        $status = proc_close($process);
-        echo $status === 255 && str_contains($output, "shutdown=OK\n")
-            && str_contains($output, "wrapper bailout") && !str_contains($output, "returned\n") ? "OK\n" : "FAIL $phase $flags\n$output";
+$file = tempnam(sys_get_temp_dir(), 'fjbailout');
+file_put_contents($file, 'null');
+try {
+    foreach (['fjstate://input', "php://filter/read=fjbailoutfilter/resource=$file",
+        "php://filter/write=fjbailoutfilter/resource=$file"] as $path) {
+        foreach (['open', 'read', 'close'] as $phase) {
+            foreach ([0, JSON_THROW_ON_ERROR] as $flags) {
+                $code = '$phase = ' . var_export($phase, true) . ';$flags = ' . $flags
+                    . ';$path = ' . var_export($path, true) . ';' . $body;
+                $process = proc_open([PHP_BINARY, '-n', '-d', "extension=$module", '-r', $code],
+                    [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+                $output = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+                fclose($pipes[1]);
+                fclose($pipes[2]);
+                $status = proc_close($process);
+                echo $status === 255 && str_contains($output, "shutdown=OK\n")
+                    && str_contains($output, "callback bailout") && !str_contains($output, "returned\n") ? "OK\n" : "FAIL $path $phase $flags\n$output";
+            }
+        }
     }
+    $path = "php://filter/write=fjbailoutfilter/resource=$file";
+    foreach (['!', '[1e309]'] as $payload) {
+        file_put_contents($file, $payload);
+        foreach (['rewind', 'flush', 'close'] as $phase) {
+            foreach ([0, JSON_THROW_ON_ERROR] as $flags) {
+                $code = '$phase = ' . var_export($phase, true) . ';$flags = ' . $flags
+                    . ';$path = ' . var_export($path, true) . ';' . $body;
+                $process = proc_open([PHP_BINARY, '-n', '-d', "extension=$module", '-r', $code],
+                    [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+                $output = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+                fclose($pipes[1]);
+                fclose($pipes[2]);
+                $status = proc_close($process);
+                echo $status === 255 && str_contains($output, "shutdown=OK\n")
+                    && str_contains($output, "callback bailout") && !str_contains($output, "returned\n")
+                    ? "OK\n" : "FAIL $payload $phase $flags\n$output";
+            }
+        }
+    }
+} finally {
+    unlink($file);
 }
 ?>
 --EXPECT--
+OK
+OK
+OK
+OK
+OK
+OK
+OK
+OK
+OK
+OK
+OK
+OK
+OK
+OK
+OK
+OK
+OK
+OK
+OK
+OK
+OK
+OK
+OK
+OK
 OK
 OK
 OK
