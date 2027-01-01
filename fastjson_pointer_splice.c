@@ -1190,9 +1190,11 @@ zend_string *fastjson_imut_pointer_set_write(yyjson_val *root,
                                              zend_long flags,
                                              size_t depth_limit,
                                              size_t hint_len,
+                                             size_t *held,
                                              fj_splice_status *status)
 {
     *status = FJ_SPLICE_OK;
+    *held = 0;
 
     /* Root replacement with a pre-encoded zend_string can return it directly
      * without copying through an intermediate smart_str. */
@@ -1241,7 +1243,11 @@ zend_string *fastjson_imut_pointer_set_write(yyjson_val *root,
         }
     }
 
-    return fastjson_finish_output(&ctx.buf);
+    /* The caller trims the result once it has freed the parsed document, so
+     * that a move out of a buffer over 2 MiB can reuse that memory. */
+    smart_str_0(&ctx.buf);
+    *held = _ZSTR_STRUCT_SIZE(ctx.buf.a);
+    return ctx.buf.s;
 }
 
 bool fastjson_hex_escape_needed(const char *s, size_t len, zend_long flags)

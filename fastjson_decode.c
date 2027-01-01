@@ -1997,9 +1997,11 @@ PHP_FUNCTION(fastjson_pointer_set)
         RETURN_FALSE;
     }
 
+    size_t out_held;
     zend_string *out = fastjson_imut_pointer_set_write(
         pointer_len == 0 ? NULL : yyjson_doc_get_root(idoc),
-        &plan, &repl, flags, output_depth, json_len, &splice_status);
+        &plan, &repl, flags, output_depth, json_len, &out_held,
+        &splice_status);
 
     fastjson_pointer_plan_destroy(&plan);
     if (repl.owned_str != NULL) {
@@ -2011,6 +2013,10 @@ PHP_FUNCTION(fastjson_pointer_set)
         repl.encoded = NULL;
     }
     yyjson_doc_free(idoc);
+
+    if (out != NULL) {
+        out = fastjson_trim_output(out, out_held);
+    }
 
     if (out == NULL) {
 pointer_set_failed:
