@@ -120,9 +120,10 @@ void fastjson_small_alc_init(fastjson_small_alc *s)
 /* Trim finished output held in a block over 2 MiB to need bytes. The engine
  * cuts such a block in place as long as it stays over 2 MiB. Below that it
  * copies the result into a run of pages while still holding the old block,
- * and the run may take a new 2 MiB chunk. Move only when both fit under the
- * peaks already reached, so no memory_limit that was met fails; otherwise cut
- * the block to the smallest size the engine keeps in place. */
+ * and the run may take a new 2 MiB chunk. Move only results of 128 KiB or
+ * less, whose copy is cheap, and only when both fit under the peaks already
+ * reached, so no memory_limit that was met fails; otherwise cut the block to
+ * the smallest size the engine keeps in place. */
 zend_string *fastjson_trim_huge_output(zend_string *s, size_t need)
 {
     if (!is_zend_mm()) {
@@ -134,7 +135,8 @@ zend_string *fastjson_trim_huge_output(zend_string *s, size_t need)
     return s;
 #else
     if (need <= ZEND_MM_MAX_LARGE_SIZE
-            && (zend_memory_usage(false) + need > zend_memory_peak_usage(false)
+            && (need > ((size_t)128 << 10)
+                || zend_memory_usage(false) + need > zend_memory_peak_usage(false)
                 || zend_memory_usage(true) + ZEND_MM_CHUNK_SIZE
                     > zend_memory_peak_usage(true))) {
         need = ZEND_MM_MAX_LARGE_SIZE + 1;
