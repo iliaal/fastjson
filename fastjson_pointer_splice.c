@@ -71,8 +71,9 @@ static bool fj_splice_string_status(fj_splice_ctx *ctx,
                                     fj_string_size_status status)
 {
     if (UNEXPECTED(status != FJ_STRING_SIZE_OK)) {
-        ctx->status = status == FJ_STRING_SIZE_TOO_LARGE
-            ? FJ_SPLICE_TOO_LARGE : FJ_SPLICE_INVALID_UTF8;
+        ctx->status = status == FJ_STRING_SIZE_OOM ? FJ_SPLICE_WRITE_FAIL
+            : (status == FJ_STRING_SIZE_TOO_LARGE
+                ? FJ_SPLICE_TOO_LARGE : FJ_SPLICE_INVALID_UTF8);
         return false;
     }
     return true;
@@ -490,6 +491,9 @@ static bool fj_seg_key_eq(yyjson_val *key, const fj_ptr_seg *seg,
         size_t sane_len;
         char *sane = fastjson_sanitize_utf8(yyjson_get_str(key),
             yyjson_get_len(key), flags, FJ_SAN_DECODE, &sane_len);
+        if (UNEXPECTED(sane == NULL)) {
+            return false;
+        }
         bool equal = sane_len == seg->len
             && memcmp(sane, seg->str, seg->len) == 0;
         efree(sane);
@@ -1010,7 +1014,12 @@ static bool fj_pointer_walk(yyjson_val *root,
             yyjson_obj_iter iter;
             yyjson_obj_iter_init(current, &iter);
             while ((key = yyjson_obj_iter_next(&iter))) {
-                if (!fj_seg_key_eq(key, seg, flags)) {
+                bool equal = fj_seg_key_eq(key, seg, flags);
+                if (UNEXPECTED(fastjson_oom_pending())) {
+                    *status = FJ_SPLICE_WRITE_FAIL;
+                    return false;
+                }
+                if (!equal) {
                     continue;
                 }
                 child = yyjson_obj_iter_get_val(key);
@@ -1151,6 +1160,9 @@ bool fastjson_pointer_build_replacement(zval *value, zend_long value_flags,
             size_t sane_len;
             out->owned_str = fastjson_sanitize_utf8(bytes, slen, value_flags,
                                                     FJ_SAN_ENCODE, &sane_len);
+            if (UNEXPECTED(out->owned_str == NULL)) {
+                return false;
+            }
             unsafe_yyjson_set_tag(&out->stack_val, YYJSON_TYPE_STR,
                                   YYJSON_SUBTYPE_NONE, sane_len);
             out->stack_val.uni.str = out->owned_str;

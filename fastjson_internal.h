@@ -31,7 +31,21 @@ typedef enum {
     FJ_STRING_SIZE_OK = 0,
     FJ_STRING_SIZE_INVALID_UTF8,
     FJ_STRING_SIZE_TOO_LARGE,
+    FJ_STRING_SIZE_OOM,
 } fj_string_size_status;
+
+/* Keep Zend's smart_str growth policy, but let a string writer unwind on a
+ * deferred memory-limit error instead of jumping to the hard limit. */
+static zend_always_inline bool fastjson_string_reserve(smart_str *buf, size_t add)
+{
+#ifdef ZEND_HAS_OOM
+    return !fastjson_oom_pending()
+        && smart_str_falloc(buf, add, 0, true) != (size_t)-1;
+#else
+    smart_str_alloc(buf, add, 0);
+    return true;
+#endif
+}
 
 /* Append one large JSON string to `buf` with exact capacity. On OK the
  * smart-string length is advanced; other statuses leave it unchanged. */
@@ -441,7 +455,10 @@ static zend_always_inline fj_string_size_status fastjson_write_escaped_string_ta
         return FJ_STRING_SIZE_TOO_LARGE;
     }
     ZSTR_LEN(buf->s) = prefix_end;
-    smart_str_alloc(buf, reserve, 0);
+    if (UNEXPECTED(!fastjson_string_reserve(buf, reserve))) {
+        ZSTR_LEN(buf->s) = start_pos;
+        return FJ_STRING_SIZE_OOM;
+    }
     char *end = fastjson_write_string_rest(
         ZSTR_VAL(buf->s) + prefix_end, s + pos, tail_len, flags);
     if (UNEXPECTED(end == NULL)) {
