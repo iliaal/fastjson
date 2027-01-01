@@ -111,6 +111,13 @@ static void dw_set_error(fastjson_dw_ctx *ctx, zend_long code,
     fastjson_set_error_code(code, msg);
 }
 
+static bool dw_fail_oom(fastjson_dw_ctx *ctx)
+{
+    ctx->hard_error = true;
+    ctx->discard_aborted = true;
+    return false;
+}
+
 static bool dw_fail_too_large(fastjson_dw_ctx *ctx)
 {
     dw_set_error(ctx, FASTJSON_ERROR_UNSUPPORTED_TYPE,
@@ -186,6 +193,9 @@ static zend_never_inline bool dw_emit_string_invalid_utf8(
         size_t sane_len;
         char *sane = fastjson_sanitize_utf8(s, len, ctx->flags,
                                             FJ_SAN_ENCODE, &sane_len);
+        if (UNEXPECTED(sane == NULL)) {
+            return dw_fail_oom(ctx);
+        }
         fj_string_size_status sane_status = FJ_STRING_SIZE_OK;
         bool sane_hex = dw_needs_hex_writer(ctx, sane, sane_len);
         bool sane_sized = sane_hex || fastjson_string_wants_sized_writer(
@@ -213,6 +223,9 @@ static zend_never_inline bool dw_emit_string_invalid_utf8(
                 ZSTR_LEN(ctx->buf.s) = (size_t)(end - ZSTR_VAL(ctx->buf.s));
             }
             return true;
+        }
+        if (sane_status == FJ_STRING_SIZE_OOM) {
+            return dw_fail_oom(ctx);
         }
         if (sane_status == FJ_STRING_SIZE_TOO_LARGE) {
             return dw_fail_too_large(ctx);
@@ -243,6 +256,9 @@ static zend_never_inline bool dw_emit_string_tail(
     if (status == FJ_STRING_SIZE_OK) {
         return true;
     }
+    if (status == FJ_STRING_SIZE_OOM) {
+        return dw_fail_oom(ctx);
+    }
     if (status == FJ_STRING_SIZE_TOO_LARGE) {
         return dw_fail_too_large(ctx);
     }
@@ -261,6 +277,9 @@ static bool dw_emit_string_ex(fastjson_dw_ctx *ctx, const char *s, size_t len,
             : fastjson_write_large_json_string(&ctx->buf, s, len, ctx->yflags);
         if (status == FJ_STRING_SIZE_OK) {
             return true;
+        }
+        if (status == FJ_STRING_SIZE_OOM) {
+            return dw_fail_oom(ctx);
         }
         if (status == FJ_STRING_SIZE_TOO_LARGE) {
             return dw_fail_too_large(ctx);

@@ -25,13 +25,16 @@ typedef uint32_t yyjson_write_flag;
 #define YYJSON_WRITE_ESCAPE_SLASHES 1u
 
 #define ZSTR_MAX_LEN ((size_t)4096)
-#define FASTJSON_EXACT_NONASCII_THRESHOLD (8 * 1024 * 1024)
+#define FASTJSON_EXACT_NONASCII_THRESHOLD 512
+#define FASTJSON_STRING_CHUNK 16
+#define FASTJSON_ENCODE_HEX_MASK 1
 typedef struct { size_t len; char val[3 * 4096]; } zend_string;
 typedef struct { zend_string *s; size_t a; } smart_str;
 #define ZSTR_LEN(str) ((str)->len)
 #define ZSTR_VAL(str) ((str)->val)
 typedef enum {
-    FJ_STRING_SIZE_OK, FJ_STRING_SIZE_INVALID_UTF8, FJ_STRING_SIZE_TOO_LARGE
+    FJ_STRING_SIZE_OK, FJ_STRING_SIZE_INVALID_UTF8, FJ_STRING_SIZE_TOO_LARGE,
+    FJ_STRING_SIZE_OOM
 } fj_string_size_status;
 
 LIFTED_SIZE_MACRO
@@ -47,17 +50,23 @@ static void expect(int cond, const char *what, size_t a, size_t b, size_t c)
     }
 }
 
-/* What fastjson_write_large_json_string() calls. Only the prefix-plus-tail
- * path is driven, so the rest must not be reached. */
+/* Model capacity, failed reserves and expanding escaped bytes. Actual
+ * UTF-8/escape output is covered by the PHPTs using the extension. */
 static size_t largest_total;
 static bool tail_invalid;
+static int fail_reserve_at;
+static bool expand_chunks;
+static int reserve_calls;
 static int hex_calls;
 
-static void smart_str_alloc(smart_str *buf, size_t add, int persistent)
+static bool fastjson_string_reserve(smart_str *buf, size_t add)
 {
-    (void)persistent;
+    reserve_calls++;
+    if (reserve_calls == fail_reserve_at) return false;
     size_t total = ZSTR_LEN(buf->s) + add;
+    buf->a = total + 1;
     if (total > largest_total) largest_total = total;
+    return true;
 }
 
 static bool fastjson_string_is_copyable_ascii(const char *s, size_t len,
@@ -72,33 +81,44 @@ static bool fastjson_string_is_copyable_ascii(const char *s, size_t len,
 static char *fastjson_write_string_rest(char *cur, const char *s, size_t len,
                                         yyjson_write_flag flags)
 {
-    (void)s; (void)len; (void)flags;
-    return tail_invalid ? NULL : cur + 1;
+    (void)s; (void)flags;
+    return tail_invalid ? NULL : cur + (expand_chunks ? len * 6 + 1 : 1);
 }
 
-static fj_string_size_status fastjson_write_json_string_chunked(
-    smart_str *buf, const char *s, size_t len, yyjson_write_flag flags,
-    long php_flags)
+static size_t fastjson_json_chunk_len(const char *s, size_t len, size_t pos,
+                                     size_t want)
 {
-    (void)buf; (void)s; (void)len; (void)flags; (void)php_flags;
-    expect(0, "chunked writer reached", len, 0, 0);
-    return FJ_STRING_SIZE_OK;
+    (void)s;
+    return want < len - pos ? want : len - pos;
 }
+
+static char *fastjson_write_hex_string_to_buf(char *at, const char *s,
+    size_t len, yyjson_write_flag flags, zend_long php_flags)
+{
+    (void)php_flags;
+    return fastjson_write_string_rest(at + 1, s, len, flags);
+}
+
+LIFTED_CHUNK_WRITER
+
+LIFTED_HEX_WRITER
 
 static size_t fastjson_copy_clean_ascii(char *dst, const char *s, size_t len,
                                         bool escape_slashes)
 {
-    (void)dst; (void)s; (void)escape_slashes;
-    expect(0, "8 MiB writer reached", len, 0, 0);
-    return len;
+    (void)escape_slashes;
+    const char *quote = memchr(s, '"', len);
+    size_t n = quote ? (size_t)(quote - s) : len;
+    memcpy(dst, s, n);
+    return n;
 }
 
 static fj_string_size_status fastjson_json_string_size_from(const char *s,
     size_t len, size_t prefix_len, yyjson_write_flag flags, size_t *out_len)
 {
     (void)s; (void)prefix_len; (void)flags;
-    *out_len = len;
-    return FJ_STRING_SIZE_TOO_LARGE;
+    *out_len = len * 2 + 2;
+    return FJ_STRING_SIZE_OK;
 }
 
 static char *yyjson_write_string_to_buf(char *buf, const char *s, size_t len,
@@ -229,6 +249,57 @@ static void check_shared_tail(void)
     tail_invalid = false;
 }
 
+static void check_failed_reserve(void)
+{
+    static zend_string str;
+    char s[64];
+    memset(s, 'a', sizeof(s));
+    fail_reserve_at = 1;
+    for (int variant = 0; variant < 3; variant++) {
+        smart_str buf = { &str, 0 };
+        str.len = 20;
+        reserve_calls = 0;
+        largest_total = 0;
+        memset(str.val, 0x5a, sizeof(str.val));
+        fj_string_size_status status;
+        if (variant == 2) {
+            status = fastjson_write_escaped_string_tail(
+                &buf, s, sizeof(s), 5, 20, 0, 0);
+        } else {
+            s[sizeof(s) - 1] = variant == 0 ? 'a' : '"';
+            status = fastjson_write_large_json_string(&buf, s, sizeof(s), 0);
+        }
+        expect(status == FJ_STRING_SIZE_OOM && reserve_calls == 1
+                   && str.len == 20 && str.val[20] == 0x5a,
+               "failed reserve stops before write", variant, reserve_calls, str.len);
+    }
+    /* Fail the first/second allocation in the chunked and exact-size
+     * writers, and the small HEX reserve. Assert the failure is reached,
+     * the length rolls back, and no subsequent reserve is attempted. */
+    char big[512];
+    memset(big, '"', sizeof(big));
+    expand_chunks = true;
+    for (int variant = 0; variant < 5; variant++) {
+        smart_str buf = { &str, 0 };
+        str.len = 20;
+        reserve_calls = 0;
+        fail_reserve_at = (variant == 1 || variant == 3) ? 2 : 1;
+        fj_string_size_status status;
+        if (variant < 2) {
+            status = fastjson_write_json_string_chunked(&buf, big, 128, 0, 0);
+        } else if (variant < 4) {
+            status = fastjson_write_large_json_string(&buf, big, sizeof(big), 0);
+        } else {
+            status = fastjson_write_hex_json_string(&buf, big, 8, 0, 1);
+        }
+        expect(status == FJ_STRING_SIZE_OOM && reserve_calls == fail_reserve_at
+                   && str.len == 20,
+               "failed chunk/exact/HEX reserve", variant, reserve_calls, str.len);
+    }
+    expand_chunks = false;
+    fail_reserve_at = 0;
+}
+
 #if defined(__SSE2__)
 char *fastjson_write_ascii_escapes(char *cur, const char *s, size_t len,
     yyjson_write_flag flags) __attribute__((noinline));
@@ -271,6 +342,7 @@ int main(void)
 {
     check_reserve_limit();
     check_shared_tail();
+    check_failed_reserve();
 #if defined(__SSE2__)
     check_spare_bytes();
 #endif

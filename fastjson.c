@@ -434,7 +434,20 @@ char *fastjson_sanitize_utf8(const char *s, size_t len, zend_long flags,
         ? has_subst
         : (has_subst && !has_ignore);
 
-    char *out = substitute ? safe_emalloc(len, 3, 1) : safe_emalloc(len, 1, 1);
+    /* Repair can triple the input's size. Do not attempt another allocation
+     * after a writer has already queued an OOM, or jump to the hard limit
+     * with an infallible repair allocation. */
+    if (UNEXPECTED(fastjson_oom_pending())) {
+        return NULL;
+    }
+#ifdef ZEND_HAS_OOM
+    char *out = safe_femalloc(len, substitute ? 3 : 1, 1, true);
+    if (UNEXPECTED(out == NULL)) {
+        return NULL;
+    }
+#else
+    char *out = safe_emalloc(len, substitute ? 3 : 1, 1);
+#endif
     *out_len = fastjson_sanitize_utf8_into(s, len, substitute,
                                            mode == FJ_SAN_ENCODE, out);
     return out;
@@ -454,6 +467,9 @@ zend_string *fastjson_sanitize_utf8_zstr(const char *s, size_t len,
         /* Let safe_emalloc raise the standard allocation overflow error. */
         size_t sane_len;
         char *tmp = fastjson_sanitize_utf8(s, len, flags, mode, &sane_len);
+        if (UNEXPECTED(tmp == NULL)) {
+            return NULL;
+        }
         zend_string *zs = zend_string_init(tmp, sane_len, 0);
         efree(tmp);
         return zs;
@@ -802,7 +818,9 @@ static fj_string_size_status fastjson_write_json_string_chunked(
     if (UNEXPECTED(ZSTR_MAX_LEN - current - 2 - len < (size_t)CHUNK * 6)) {
         return FJ_STRING_SIZE_TOO_LARGE;
     }
-    smart_str_alloc(buf, len + 2 + (size_t)CHUNK * 6, 0);
+    if (UNEXPECTED(!fastjson_string_reserve(buf, len + 2 + (size_t)CHUNK * 6))) {
+        return FJ_STRING_SIZE_OOM;
+    }
     size_t out = current;
     ZSTR_VAL(buf->s)[out++] = '"';
     ZSTR_LEN(buf->s) = out;
@@ -832,7 +850,10 @@ static fj_string_size_status fastjson_write_json_string_chunked(
             double want = (double)need + rest;
             size_t grow = want >= (double)(ZSTR_MAX_LEN - out)
                 ? ZSTR_MAX_LEN - out : (size_t)want;
-            smart_str_alloc(buf, grow, 0);
+            if (UNEXPECTED(!fastjson_string_reserve(buf, grow))) {
+                ZSTR_LEN(buf->s) = current;
+                return FJ_STRING_SIZE_OOM;
+            }
         }
         char *at = ZSTR_VAL(buf->s) + out - 1;
         char saved = *at;
@@ -981,7 +1002,9 @@ fj_string_size_status fastjson_write_large_json_string(
         size_t prefix_len;
         if (fastjson_string_is_copyable_ascii(
                 s, len, flags, &prefix_len)) {
-            smart_str_alloc(buf, len + 2, 0);
+            if (UNEXPECTED(!fastjson_string_reserve(buf, len + 2))) {
+                return FJ_STRING_SIZE_OOM;
+            }
             char *cur = ZSTR_VAL(buf->s) + current;
             cur[0] = '"';
             memcpy(cur + 1, s, len);
@@ -997,8 +1020,10 @@ fj_string_size_status fastjson_write_large_json_string(
                     > ZSTR_MAX_LEN - current - prefix_len - 1)) {
                 return FJ_STRING_SIZE_TOO_LARGE;
             }
-            smart_str_alloc(buf, prefix_len + 1
-                + FASTJSON_STRING_REST_SIZE(tail_len), 0);
+            if (UNEXPECTED(!fastjson_string_reserve(buf, prefix_len + 1
+                    + FASTJSON_STRING_REST_SIZE(tail_len)))) {
+                return FJ_STRING_SIZE_OOM;
+            }
             char *cur = ZSTR_VAL(buf->s) + current;
             cur[0] = '"';
             memcpy(cur + 1, s, prefix_len);
@@ -1016,7 +1041,9 @@ fj_string_size_status fastjson_write_large_json_string(
     /* Fuse SIMD validation and copying for >= 8 MiB strings. On escape/non-ASCII
      * at pos, measure and emit only the remaining tail [pos..len) without
      * re-scanning or re-copying the verified prefix [0..pos). */
-    smart_str_alloc(buf, len + 2, 0);
+    if (UNEXPECTED(!fastjson_string_reserve(buf, len + 2))) {
+        return FJ_STRING_SIZE_OOM;
+    }
     char *cur = ZSTR_VAL(buf->s) + current;
     cur[0] = '"';
     size_t pos = fastjson_copy_clean_ascii(cur + 1, s, len, escape_slashes);
@@ -1037,7 +1064,10 @@ fj_string_size_status fastjson_write_large_json_string(
     }
     /* Advance ZSTR_LEN over opening quote + verified prefix so reallocation preserves them. */
     ZSTR_LEN(buf->s) = current + 1 + pos;
-    smart_str_alloc(buf, exact_len - (1 + pos), 0);
+    if (UNEXPECTED(!fastjson_string_reserve(buf, exact_len - (1 + pos)))) {
+        ZSTR_LEN(buf->s) = current;
+        return FJ_STRING_SIZE_OOM;
+    }
     cur = ZSTR_VAL(buf->s) + current;
     char *at = cur + pos;
     char saved = *at;
@@ -1076,7 +1106,9 @@ fj_string_size_status fastjson_write_hex_json_string(
     if (UNEXPECTED(len * 6 + 2 > ZSTR_MAX_LEN - current)) {
         return FJ_STRING_SIZE_TOO_LARGE;
     }
-    smart_str_alloc(buf, len * 6 + 2, 0);
+    if (UNEXPECTED(!fastjson_string_reserve(buf, len * 6 + 2))) {
+        return FJ_STRING_SIZE_OOM;
+    }
     char *end = fastjson_write_hex_string_to_buf(
         ZSTR_VAL(buf->s) + current, s, len, flags, php_flags);
     if (UNEXPECTED(end == NULL)) {
