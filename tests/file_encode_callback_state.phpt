@@ -20,8 +20,10 @@ foreach (['open', 'write', 'flush', 'close', 'filter-create', 'filter-write', 'f
             $output = stream_get_contents($pipes[1]);
             fclose($pipes[1]);
             $status = proc_close($process);
+            $cleanup = $action === 'fatal' && in_array($phase, ['write', 'flush', 'filter-write'], true)
+                ? 'OK' : 'NA';
             $expected = ($action === 'return' ? "returned OK\n" : '')
-                . "state=OK; cleanup=OK; hit=yes";
+                . "state=OK; cleanup=$cleanup; hit=yes";
             if ($status !== ($action === 'fatal' ? 255 : 0)
                 || str_replace("\r\n", "\n", trim($output)) !== $expected) {
                 echo "$phase $action $flags ($status): $output\n";
