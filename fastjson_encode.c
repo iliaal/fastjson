@@ -49,7 +49,7 @@ static zend_string *fastjson_do_encode(
     if (zs != NULL) {
         return zs;
     }
-    if (throw_mode) {
+    if (throw_mode && !fastjson_oom_pending()) {
         fastjson_throw_error(encode_err->code, encode_err->msg,
                              throw_fallback, saved_err);
     }

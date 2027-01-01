@@ -1107,6 +1107,10 @@ static void fastjson_pointer_get_impl(const char *json, size_t json_len,
     fj_splice_status pointer_status = fastjson_pointer_resolve_limited(
         yyjson_doc_get_root(doc), pointer, pointer_len, resolve_depth,
         flags, &target);
+    if (UNEXPECTED(fastjson_oom_pending())) {
+        yyjson_doc_free(doc);
+        return;
+    }
     if (pointer_status == FJ_SPLICE_AMBIGUOUS
             || pointer_status == FJ_SPLICE_DEPTH_FAIL) {
         yyjson_doc_free(doc);
@@ -1252,8 +1256,7 @@ static bool fj_merge_emit_key_val(const fj_walk_ctx *wctx, HashTable *ht,
             && (yyjson_get_tag(key) & YYJSON_RESERVED_INVALID_UNICODE))) {
         use_key = fastjson_sanitize_utf8(kstr, klen, wctx->flags,
                                          FJ_SAN_DECODE, &use_klen);
-        if (UNEXPECTED(fastjson_oom_pending())) {
-            efree((char *)use_key);
+        if (UNEXPECTED(use_key == NULL)) {
             zval_ptr_dtor(child);
             return false;
         }
@@ -1825,6 +1828,10 @@ static void fastjson_pointer_exists_impl(const char *json, size_t json_len,
     yyjson_val *target;
     fj_splice_status pointer_status = fastjson_pointer_resolve_limited(
         yyjson_doc_get_root(doc), pointer, pointer_len, 0, flags, &target);
+    if (UNEXPECTED(fastjson_oom_pending())) {
+        yyjson_doc_free(doc);
+        return;
+    }
     if (pointer_status == FJ_SPLICE_AMBIGUOUS
             || pointer_status == FJ_SPLICE_DEPTH_FAIL) {
         yyjson_doc_free(doc);
@@ -1988,6 +1995,12 @@ PHP_FUNCTION(fastjson_pointer_set)
         if (EG(exception)) {
             RETURN_THROWS();
         }
+        if (UNEXPECTED(fastjson_oom_pending())) {
+            if (throw_mode) {
+                fastjson_restore_error_state(&saved_err);
+            }
+            RETURN_FALSE;
+        }
         if (throw_mode) {
             fastjson_throw_error(replacement_err.code, replacement_err.msg,
                                  "fastjson_pointer_set encode failed",
@@ -2020,6 +2033,12 @@ PHP_FUNCTION(fastjson_pointer_set)
 
     if (out == NULL) {
 pointer_set_failed:
+        if (UNEXPECTED(fastjson_oom_pending())) {
+            if (throw_mode) {
+                fastjson_restore_error_state(&saved_err);
+            }
+            RETURN_FALSE;
+        }
         if (fj_splice_dispatch_error(splice_status, throw_mode, &saved_err)) {
             RETURN_THROWS();
         }
