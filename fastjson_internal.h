@@ -17,6 +17,7 @@
 
 #include "php_streams.h"
 #include "zend_bitset.h"
+#include "fastjson_alloc.h"
 
 static zend_always_inline bool fastjson_depth_fits_int(zend_long depth)
 {
@@ -120,6 +121,38 @@ static zend_always_inline bool fastjson_string_wants_sized_writer(
 /* Initial smart_str request stays within Zend MM's 256-byte small slot
  * (SMART_STR_START_LEN = 256 - 24 - 1 = 231 B); 256 would jump directly to a 4 KiB page. */
 #define FASTJSON_SMART_STR_INIT_CAP 224
+
+/* Give back the whole 4 KiB pages of finished output s that its length does
+ * not reach; held is the size its buffer was allocated with. Past its first
+ * 256-byte slot a smart_str grows by whole pages, and its last reservation can
+ * leave pages unused. A result keeps at least one page rather than moving into
+ * a smaller slot, which would cost a copy. Sizes count ZEND_MM_OVERHEAD, the
+ * header a debug build adds to each block, as smart_str does. Buffers over
+ * 2 MiB go through fastjson_trim_huge_output(), which never raises peak memory
+ * or needs memory past memory_limit. */
+static zend_always_inline zend_string *fastjson_trim_output(zend_string *s, size_t held)
+{
+    if (held + ZEND_MM_OVERHEAD <= ZEND_MM_MAX_SMALL_SIZE) {
+        return s;
+    }
+    size_t need = ZEND_MM_ALIGNED_SIZE_EX(
+        _ZSTR_STRUCT_SIZE(ZSTR_LEN(s)) + ZEND_MM_OVERHEAD, ZEND_MM_PAGE_SIZE)
+        - ZEND_MM_OVERHEAD;
+    if (need >= held) {
+        return s;
+    }
+    if (UNEXPECTED(held + ZEND_MM_OVERHEAD > ZEND_MM_MAX_LARGE_SIZE)) {
+        return fastjson_trim_huge_output(s, need);
+    }
+    return (zend_string *) erealloc(s, need);
+}
+
+/* Terminate finished output and trim it as fastjson_trim_output() does. */
+static zend_always_inline zend_string *fastjson_finish_output(smart_str *buf)
+{
+    smart_str_0(buf);
+    return fastjson_trim_output(buf->s, _ZSTR_STRUCT_SIZE(buf->a));
+}
 
 /* Start a new line of pretty output: an optional ',' after the previous item,
  * '\n', the indentation, and the closing bracket unless close is 0. Levels up
@@ -230,6 +263,7 @@ zend_string *fastjson_imut_pointer_set_write(yyjson_val *root,
                                              zend_long flags,
                                              size_t depth_limit,
                                              size_t hint_len,
+                                             size_t *held,
                                              fj_splice_status *status);
 
 #if defined(__SSE2__)

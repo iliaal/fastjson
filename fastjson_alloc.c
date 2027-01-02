@@ -116,3 +116,40 @@ void fastjson_small_alc_init(fastjson_small_alc *s)
     s->alc.ctx = s;
     s->used = 0;
 }
+
+/* Trim finished output held in a block over 2 MiB to need bytes. The engine
+ * cuts such a block in place as long as it stays over 2 MiB. Below that it
+ * copies the result into a run of pages while still holding the old block,
+ * and the run may take a new 2 MiB chunk. Move only results of 128 KiB or
+ * less, whose copy is cheap, and only when a new chunk would fit under the
+ * current memory_limit, which may have been lowered since the peak, and under
+ * the peaks already reached, so no peak rises and no limit that was met fails.
+ * Otherwise cut the block to the smallest size the engine keeps in place,
+ * which Windows cannot do. */
+zend_string *fastjson_trim_huge_output(zend_string *s, size_t need)
+{
+    if (!is_zend_mm()) {
+        return (zend_string *) erealloc(s, need);
+    }
+    size_t real = zend_memory_usage(true);
+    size_t limit = (size_t) PG(memory_limit);
+    bool move = need <= ((size_t)128 << 10)
+        && real <= limit && limit - real >= ZEND_MM_CHUNK_SIZE
+        && zend_memory_usage(false) + need + ZEND_MM_OVERHEAD
+            <= zend_memory_peak_usage(false)
+        && real + ZEND_MM_CHUNK_SIZE <= zend_memory_peak_usage(true);
+    if (move) {
+        /* Copy by hand: erealloc() here would count a debug build's block
+         * header twice and take a second page. */
+        zend_string *out = (zend_string *) emalloc(need);
+        memcpy(out, s, _ZSTR_STRUCT_SIZE(ZSTR_LEN(s)));
+        efree(s);
+        return out;
+    }
+#ifdef ZEND_WIN32
+    /* Windows cannot cut a block in place, so any other trim would copy. */
+    return s;
+#else
+    return (zend_string *) erealloc(s, MAX(need, ZEND_MM_MAX_LARGE_SIZE + 1));
+#endif
+}

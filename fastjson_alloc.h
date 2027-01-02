@@ -32,4 +32,6 @@ typedef struct {
 
 void fastjson_small_alc_init(fastjson_small_alc *s);
 
+zend_string *fastjson_trim_huge_output(zend_string *s, size_t need);
+
 #endif /* FASTJSON_ALLOC_H */

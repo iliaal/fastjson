@@ -1952,6 +1952,5 @@ zend_string *fastjson_directwrite_encode(zval *value, zend_long flags,
         return NULL;
     }
 
-    smart_str_0(&ctx.buf);
-    return ctx.buf.s;
+    return fastjson_finish_output(&ctx.buf);
 }
