@@ -46,6 +46,12 @@ static zend_string *fastjson_do_encode(
      * throw-mode restores the entry state on success (failures throw with
      * the entry state restored by fastjson_throw_error). */
     fastjson_restore_error_state(throw_mode ? saved_err : encode_err);
+    /* The final writer allocation can queue OOM yet return complete bytes.
+     * Do not hand those bytes to the stream-opening path. */
+    if (UNEXPECTED(fastjson_oom_pending())) {
+        if (zs != NULL) zend_string_release(zs);
+        return NULL;
+    }
     if (zs != NULL) {
         return zs;
     }

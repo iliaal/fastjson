@@ -1183,7 +1183,9 @@ encode_value:
     ;
     out->encoded = fastjson_directwrite_encode(value, value_flags, depth,
                                                error_state);
-    if (UNEXPECTED(EG(exception))) {
+    /* A completed replacement is not usable if its final allocation queued
+     * OOM. Release it before the splice writer allocates the new document. */
+    if (UNEXPECTED(EG(exception) || fastjson_oom_pending())) {
         if (out->encoded != NULL) {
             zend_string_release(out->encoded);
             out->encoded = NULL;
