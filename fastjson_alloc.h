@@ -14,6 +14,7 @@
 #define FASTJSON_ALLOC_H
 
 #include "yyjson.h"
+#include "zend_smart_str.h"
 
 /* Use for yyjson allocations to enforce memory_limit and request-end cleanup. */
 extern const yyjson_alc fastjson_php_alc;
@@ -33,5 +34,11 @@ typedef struct {
 void fastjson_small_alc_init(fastjson_small_alc *s);
 
 zend_string *fastjson_trim_huge_output(zend_string *s, size_t need);
+
+/* Extra bytes, at most, that an output buffer over 2 MiB reserves as it grows. */
+#define FASTJSON_OUTPUT_STEP ((size_t) 128 << 10)
+
+size_t fastjson_output_step(const smart_str *buf, size_t add);
+void fastjson_output_grow(smart_str *buf, size_t add);
 
 #endif /* FASTJSON_ALLOC_H */

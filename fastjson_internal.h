@@ -35,10 +35,13 @@ typedef enum {
     FJ_STRING_SIZE_OOM,
 } fj_string_size_status;
 
-/* Keep Zend's smart_str growth policy, but let a string writer unwind on a
+/* Grow as fastjson_output_reserve() does, but let a string writer unwind on a
  * deferred memory-limit error instead of jumping to the hard limit. */
 static zend_always_inline bool fastjson_string_reserve(smart_str *buf, size_t add)
 {
+    if (buf->s != NULL && ZSTR_LEN(buf->s) + add >= buf->a) {
+        add = fastjson_output_step(buf, add);
+    }
 #ifdef ZEND_HAS_OOM
     return !fastjson_oom_pending()
         && smart_str_falloc(buf, add, 0, true) != (size_t)-1;
@@ -52,6 +55,15 @@ static zend_always_inline bool fastjson_string_reserve(smart_str *buf, size_t ad
  * smart-string length is advanced; other statuses leave it unchanged. */
 fj_string_size_status fastjson_write_large_json_string(
     smart_str *buf, const char *s, size_t len, yyjson_write_flag flags);
+
+/* Reserve add bytes past the output's length, as smart_str_alloc() does, in
+ * larger steps once the output is over 2 MiB. The buffer must exist. */
+static zend_always_inline void fastjson_output_reserve(smart_str *buf, size_t add)
+{
+    if (UNEXPECTED(ZSTR_LEN(buf->s) + add >= buf->a)) {
+        fastjson_output_grow(buf, add);
+    }
+}
 
 /* Source bytes the chunked string writer escapes per step, at most. */
 #define FASTJSON_STRING_CHUNK 2048
@@ -163,7 +175,7 @@ static zend_always_inline void fastjson_append_line(
     static const char nl_spaces[] =
         "\n                                               ";
     if (EXPECTED(level <= 11)) {
-        smart_str_alloc(buf, 1 + 48, 0);
+        fastjson_output_reserve(buf, 1 + 48);
         size_t len = ZSTR_LEN(buf->s);
         char *p = ZSTR_VAL(buf->s) + len;
         size_t line = (size_t)comma + 1 + (size_t)level * 4;
@@ -181,7 +193,7 @@ static zend_always_inline void fastjson_append_line(
     }
     if (EXPECTED((size_t)level <= (ZSTR_MAX_LEN - 3) / 4)) {
         size_t spaces = (size_t)level * 4;
-        smart_str_alloc(buf, spaces + 3, 0);
+        fastjson_output_reserve(buf, spaces + 3);
         char *p = ZSTR_VAL(buf->s) + ZSTR_LEN(buf->s);
         if (comma) {
             *p++ = ',';

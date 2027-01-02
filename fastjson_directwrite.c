@@ -131,7 +131,7 @@ static zend_always_inline bool dw_reserve(fastjson_dw_ctx *ctx, size_t add_len)
     if (UNEXPECTED(add_len > ZSTR_MAX_LEN - cur_len)) {
         return dw_fail_too_large(ctx);
     }
-    smart_str_alloc(&ctx->buf, add_len, 0);
+    fastjson_output_reserve(&ctx->buf, add_len);
     return true;
 }
 
@@ -317,7 +317,7 @@ static zend_always_inline bool dw_emit_string_wrapped(
             + (is_key ? (ctx->pretty_print ? 2u : 1u) : 0u);
         size_t orig_pos = ZSTR_LEN(ctx->buf.s);
         if (EXPECTED(len + extra <= ZSTR_MAX_LEN - orig_pos)) {
-            smart_str_alloc(&ctx->buf, len + extra, 0);
+            fastjson_output_reserve(&ctx->buf, len + extra);
             char *base = ZSTR_VAL(ctx->buf.s);
             char *out = base + orig_pos;
             if (leading_comma) {
@@ -377,7 +377,7 @@ static zend_always_inline bool dw_emit_string(fastjson_dw_ctx *ctx,
 
 static zend_always_inline void dw_emit_long(fastjson_dw_ctx *ctx, zend_long n)
 {
-    smart_str_alloc(&ctx->buf, FASTJSON_NUM_INT_WORST, 0);
+    fastjson_output_reserve(&ctx->buf, FASTJSON_NUM_INT_WORST);
     char *cur = ZSTR_VAL(ctx->buf.s) + ZSTR_LEN(ctx->buf.s);
     char *end = fastjson_write_i64(cur, (int64_t)n);
     ZSTR_LEN(ctx->buf.s) = (size_t)(end - ZSTR_VAL(ctx->buf.s));
@@ -439,7 +439,7 @@ static bool dw_emit_double(fastjson_dw_ctx *ctx, double d)
             if (!preserve_fraction) {
                 dw_emit_long(ctx, l);
             } else {
-                smart_str_alloc(&ctx->buf, FASTJSON_NUM_INT_WORST + 2, 0);
+                fastjson_output_reserve(&ctx->buf, FASTJSON_NUM_INT_WORST + 2);
                 char *start = ZSTR_VAL(ctx->buf.s);
                 char *end = fastjson_write_i64(start + ZSTR_LEN(ctx->buf.s), (int64_t)l);
                 *end++ = '.';
@@ -449,7 +449,7 @@ static bool dw_emit_double(fastjson_dw_ctx *ctx, double d)
             return true;
         }
     }
-    smart_str_alloc(&ctx->buf, FASTJSON_NUM_REAL_WORST, 0);
+    fastjson_output_reserve(&ctx->buf, FASTJSON_NUM_REAL_WORST);
     yyjson_val v;
     v.tag = (uint64_t)(YYJSON_TYPE_NUM | YYJSON_SUBTYPE_REAL);
     v.uni.f64 = d;
@@ -1009,7 +1009,7 @@ static zend_never_inline bool dw_emit_array(fastjson_dw_ctx *ctx, HashTable *ht,
                 return dw_array_fail(ctx, ht, (uint32_t)(p - ht->arPacked),
                                      child_depth, true, need_recursion_guard);
             }
-            smart_str_alloc(&ctx->buf, bytes - first, 0);
+            fastjson_output_reserve(&ctx->buf, bytes - first);
             if (UNEXPECTED(fastjson_oom_pending())) {
                 ctx->hard_error = true;
                 ctx->discard_aborted = true;
@@ -1045,7 +1045,7 @@ static zend_never_inline bool dw_emit_array(fastjson_dw_ctx *ctx, HashTable *ht,
                     return dw_array_fail(ctx, ht, (uint32_t)((p + 1) - ht->arPacked),
                                          child_depth, true, need_recursion_guard);
                 }
-                smart_str_alloc(&ctx->buf, FASTJSON_NUM_INT_WORST + 1, 0);
+                fastjson_output_reserve(&ctx->buf, FASTJSON_NUM_INT_WORST + 1);
                 char *out = ZSTR_VAL(ctx->buf.s) + ZSTR_LEN(ctx->buf.s);
                 if (!first) *out++ = ',';
                 char *end_num = fastjson_write_i64(out, (int64_t)Z_LVAL_P(item));
