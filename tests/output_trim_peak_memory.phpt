@@ -10,11 +10,14 @@ if (!is_readable('/proc/self/maps')) {
 ?>
 --FILE--
 <?php
+require __DIR__ . '/child_env.inc';
 /* A result in a block over 2 MiB that needs less than 2 MiB can only move into
  * a run of pages, copied while the old block is still held, and that run can
  * take a new 2 MiB chunk. Each child sets a memory_limit that the untrimmed
  * output fits under with about 1 MiB to spare, and a trim that takes a new
- * chunk goes past it. */
+ * chunk goes past it. The child runs with a fixed environment
+ * (child_env.inc), since PHP copies the environment into $_SERVER and $_ENV
+ * and so into the heap being measured. */
 function run_child(string $what, string $setup, string $call, int $extra): void
 {
     $module = null;
@@ -29,11 +32,11 @@ function run_child(string $what, string $setup, string $call, int $extra): void
         . '$r = ' . $call . ';'
         . 'echo strlen($r), " ", md5($r), "\n";';
     $command = [
-        '/usr/bin/env', 'USE_ZEND_ALLOC=1', 'USE_TRACKED_ALLOC=0',
         PHP_BINARY, '-n', '-d', "extension={$module}", '-d', 'memory_limit=-1',
         '-r', $code,
     ];
-    $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null,
+        fastjson_child_env(['USE_ZEND_ALLOC' => '1', 'USE_TRACKED_ALLOC' => '0']));
     $output = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
     fclose($pipes[1]);
     fclose($pipes[2]);
