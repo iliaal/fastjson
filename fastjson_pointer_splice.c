@@ -49,7 +49,7 @@ static zend_always_inline bool fj_splice_reserve(fj_splice_ctx *ctx, size_t add)
         ctx->status = FJ_SPLICE_TOO_LARGE;
         return false;
     }
-    smart_str_alloc(&ctx->buf, add, 0);
+    fastjson_output_reserve(&ctx->buf, add);
     return true;
 }
 
@@ -1230,7 +1230,7 @@ zend_string *fastjson_imut_pointer_set_write(yyjson_val *root,
     size_t init_cap = FASTJSON_SMART_STR_INIT_CAP;
     if (plan->nsegs > 0 && hint_len > init_cap) {
         /* Cap pre-size at 4 MiB so an adversarial input cannot trigger a huge
-         * eager allocation before the splice starts; geometric growth handles more. */
+         * eager allocation before the splice starts; longer output grows in steps. */
         init_cap = hint_len <= ((size_t)4 << 20) ? hint_len : ((size_t)4 << 20);
     }
     smart_str_alloc(&ctx.buf, init_cap, 0);

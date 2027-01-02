@@ -153,3 +153,38 @@ zend_string *fastjson_trim_huge_output(zend_string *s, size_t need)
     return (zend_string *) erealloc(s, MAX(need, ZEND_MM_MAX_LARGE_SIZE + 1));
 #endif
 }
+
+/* Bytes to ask smart_str for when an output buffer that exists must grow by
+ * add bytes past its length. A smart_str grows by 4 KiB pages, and past 2 MiB
+ * the engine remaps the block each time, so take up to FASTJSON_OUTPUT_STEP
+ * more there; finished output gives back what it does not use. Such blocks
+ * start on a 2 MiB boundary, so the next block usually stops them at one.
+ * Extend up to a boundary but not across it: the growth that crosses it is the
+ * one that may have to copy, and it stays as small as before. Something else
+ * can still be mapped in the way, and the engine then copies too, so
+ * memory_limit must have room for that. Windows already rounds these blocks up
+ * to 2 MiB. */
+size_t fastjson_output_step(const smart_str *buf, size_t add)
+{
+#ifndef ZEND_WIN32
+    size_t used = ZSTR_LEN(buf->s);
+    size_t held = _ZSTR_STRUCT_SIZE(buf->a) + ZEND_MM_OVERHEAD;
+    size_t need = _ZSTR_STRUCT_SIZE(used + add) + ZEND_MM_OVERHEAD;
+    size_t end = ZEND_MM_ALIGNED_SIZE_EX(held, ZEND_MM_CHUNK_SIZE);
+    if (held > ZEND_MM_CHUNK_SIZE && need < end && is_zend_mm()) {
+        size_t size = MIN(end, ZEND_MM_ALIGNED_SIZE_EX(need, ZEND_MM_PAGE_SIZE)
+                               + FASTJSON_OUTPUT_STEP);
+        size_t real = zend_memory_usage(true);
+        size_t limit = (size_t) PG(memory_limit);
+        if (real <= limit && limit - real >= size) {
+            return size - _ZSTR_STRUCT_SIZE(used) - ZEND_MM_OVERHEAD;
+        }
+    }
+#endif
+    return add;
+}
+
+void fastjson_output_grow(smart_str *buf, size_t add)
+{
+    smart_str_alloc(buf, fastjson_output_step(buf, add), 0);
+}
